@@ -38,6 +38,11 @@
       >
         {{ navigationError }}
       </p>
+      <InvestmentPlanPanel
+        :key="cleanupOwner + ':' + autoTradeMarket"
+        :market="autoTradeMarket"
+        :owner-key="cleanupOwner"
+      />
       <section :aria-label="autoTradeMarket === 'KR' ? '국내 자동매매 운영' : '미국 자동매매 운영'">
         <KiwoomAutoTrade v-if="autoTradeMarket === 'KR'" />
         <KiwoomUsAutoTrade v-else />
@@ -67,10 +72,11 @@ import { useStore } from 'vuex';
 import KiwoomAutoTrade from '@/components/stock/KiwoomAutoTrade.vue';
 import KiwoomUsAutoTrade from '@/components/stock/KiwoomUsAutoTrade.vue';
 import ManualPortfolioCleanup from '@/components/stock/ManualPortfolioCleanup.vue';
+import InvestmentPlanPanel from '@/components/stock/InvestmentPlanPanel.vue';
 
 export default {
   name: 'StockPage',
-  components: { KiwoomAutoTrade, KiwoomUsAutoTrade, ManualPortfolioCleanup },
+  components: { KiwoomAutoTrade, KiwoomUsAutoTrade, ManualPortfolioCleanup, InvestmentPlanPanel },
   setup() {
     const route = useRoute();
     const router = useRouter();
