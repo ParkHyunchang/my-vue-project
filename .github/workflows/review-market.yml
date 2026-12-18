@@ -1,4 +1,4 @@
-name: Review market private staging
+name: Review market verified release
 on:
   push:
     branches: [main]
@@ -26,7 +26,7 @@ jobs:
           node-version: '22.21.1'
       - name: Verify server and release gates
         working-directory: services/review
-        run: node --test server.test.cjs worker.test.cjs
+        run: node --test server.test.cjs worker.test.cjs builds.test.cjs
       - name: Verify desktop and mobile journeys
         working-directory: services/review
         run: |
@@ -77,7 +77,62 @@ jobs:
             cd /volume1/docker/review-market
             echo "$GHCR_PAT" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
             docker pull "$REVIEW_IMAGE"
-            # Do not replace an active service or a partially reconciled release.
+            # Single reviewed upgrade from the first public pilot. Fail closed on drift.
+            worker=$(docker ps -q --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=worker)
+            if [ -n "$worker" ]; then
+              old=17449b60c7d2f469f00c7534b77c2130a0596596
+              grep -Eq "^REVIEW_IMAGE=.+:$old$" .env
+              compose() { docker-compose -p review-market -f compose.yaml --profile release "$@"; }
+              check() {
+                body=$(curl -fsS --max-time 5 http://127.0.0.1:3310/review/health) || return 1
+                echo "$body" | grep -Fq "\"commitSha\":\"$1\"" && echo "$body" | grep -Fq '"published":true' && echo "$body" | grep -Fq '"configured":true'
+              }
+              check "$old"
+              auth='fetch(process.env.COMPANY_ORIGIN+"/api/company-worker/builds",{redirect:"error",signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+process.env.COMPANY_WORKER_TOKEN}}).then(async r=>{if(!r.ok||!Array.isArray(await r.json()))process.exit(1)})'
+              docker exec "$worker" node -e "$auth"
+              cp .env previous.env
+              cp compose.yaml previous.yaml
+              gate() {
+                docker run --rm --network none --cap-drop ALL --read-only -v review-market_release:/gate "$candidate" node -e '
+                  const f=require("fs"), p="/gate/active", current=f.readFileSync(p,"utf8").trim();
+                  if(current===process.argv[2]) process.exit(0);
+                  if(current!==process.argv[1]) process.exit(1);
+                  f.writeFileSync(p+".upgrade",process.argv[2]);f.renameSync(p+".upgrade",p)
+                ' "$1" "$2"
+              }
+              candidate="$REVIEW_IMAGE"
+              unset REVIEW_IMAGE
+              rollback() {
+                trap - EXIT
+                cp previous.env .env
+                cp previous.yaml compose.yaml
+                gate "$SHA" "$old"
+                compose up -d --no-deps market worker
+                exit 1
+              }
+              trap rollback EXIT
+              sed -i '/^REVIEW_IMAGE=/d' .env
+              printf '\nREVIEW_IMAGE=%s\n' "$candidate" >> .env
+              cp "releases/$SHA/compose.yaml" compose.yaml
+              compose config -q
+              gate "$old" "$SHA"
+              compose up -d --no-deps market
+              for i in 1 2 3 4 5; do sleep 3; if check "$SHA"; then break; fi; done
+              check "$SHA"
+              compose up -d --no-deps worker
+              sleep 5
+              compose exec -T worker node -e "$auth"
+              compose exec -T worker node -e '
+                const base=process.env.REVIEW_ORIGIN+"/review/";
+                (async()=>{
+                  const get=async path=>{const r=await fetch(base+path,{redirect:"error",signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error("probe");return r};
+                  if((await (await get("health")).json()).commitSha!==process.env.REVIEW_COMMIT) throw Error("version");
+                  await get("");await get("tools/");await get("api/session")
+                })()'
+              trap - EXIT
+              echo "Verified public upgrade and authenticated tool runner"
+              exit 0
+            fi
             existing=$(docker ps -aq --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=market)
             test -z "$(docker ps -aq --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=worker)"
             if [ -n "$existing" ]; then

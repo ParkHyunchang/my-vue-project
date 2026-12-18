@@ -470,6 +470,14 @@
               처음부터 다시 요청
             </button>
           </section>
+          <CompanyBuild
+            v-if="selected.status === 'APPROVED'"
+            :key="'build-' + selected.id"
+            :task="selected"
+            :disabled="busy || loading || autoRunning || !canAct"
+            @updated="load"
+            @dirty="buildDirty = $event"
+          />
           <CompanyDelivery
             v-if="selected.status === 'APPROVED'"
             :key="'delivery-' + selected.id"
@@ -656,6 +664,7 @@ import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CompanyMaintenance from "@/components/company/CompanyMaintenance.vue";
 import CompanyDelivery from "@/components/company/CompanyDelivery.vue";
+import CompanyBuild from "@/components/company/CompanyBuild.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
 import ReportInsights from "@/components/company/ReportInsights.vue";
@@ -692,6 +701,7 @@ const selectedId = ref(null),
   brief = ref(""),
   feedback = ref(""),
   replyDirty = ref(false),
+  buildDirty = ref(false),
   codeResult = ref(""),
   externalConfirmed = ref(false),
   approvalConfirmed = ref(false),
@@ -784,14 +794,14 @@ function backToList() {
 }
 function canLeaveDetail() {
   if (busy.value || autoRunning.value) return false;
-  return !(feedback.value || codeResult.value) ||
-    window.confirm("입력 중인 전체 재작업 지시나 개발 결과를 버릴까요?");
+  return !(feedback.value || codeResult.value || buildDirty.value) ||
+    window.confirm("입력 중인 작업 지시나 개발 결과를 버릴까요?");
 }
 onBeforeRouteUpdate((to, from) => to.query.task === from.query.task || canLeaveDetail());
 onBeforeRouteLeave(() => {
   if (!store.getters["auth/isAuthenticated"]) return true;
   if (autoRunning.value) autoStop.value = true;
-  return !(feedback.value || codeResult.value) || window.confirm("입력 중인 전체 재작업 지시나 개발 결과를 버릴까요?");
+  return !(feedback.value || codeResult.value || buildDirty.value) || window.confirm("입력 중인 작업 지시나 개발 결과를 버릴까요?");
 });
 function resize() {
   mobile.value = mobileQuery.matches;
@@ -912,6 +922,7 @@ watch([filtered, mobile], ([rows]) => {
   selectedId.value = rows[0]?.id ?? null;
 });
 function resetReview() {
+  buildDirty.value = false;
   replyDirty.value = false;
   externalConfirmed.value = false;
   approvalConfirmed.value = false;
@@ -1016,7 +1027,7 @@ async function create() {
   }
 }
 function confirmDiscard(action) {
-  const pending = (replyDirty.value && !["REWORK", "DECIDE"].includes(action)) ||
+  const pending = buildDirty.value || (replyDirty.value && !["REWORK", "DECIDE"].includes(action)) ||
     (feedback.value && action !== "REVISE") ||
     (codeResult.value && action !== "CODEX_RESULT");
   return !pending || window.confirm("저장하지 않은 회신이나 입력 내용을 버리고 진행할까요?");

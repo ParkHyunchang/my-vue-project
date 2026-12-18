@@ -6,3 +6,9 @@
 !style.css
 !worker.cjs
 !worker.test.cjs
+
+!build-store.cjs
+!build-worker.cjs
+!builds.test.cjs
+
+!build-compute.cjs

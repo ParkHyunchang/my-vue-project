@@ -8,6 +8,7 @@ const {
   createHash,
 } = require("node:crypto");
 const fs = require("node:fs");
+const { store: buildStore } = require("./build-store.cjs");
 const path = require("node:path");
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 function createReviewServer(options = {}) {
@@ -30,6 +31,8 @@ function createReviewServer(options = {}) {
       options.feePercent ?? process.env.REVIEW_FEE_PERCENT ?? 0
     ),
     staticDir: options.staticDir || __dirname,
+    buildsDir:
+      options.buildsDir || process.env.REVIEW_BUILDS_DIR || "/gate/builds",
     gateFile: options.gateFile ?? process.env.REVIEW_GATE_FILE ?? "",
     commit: options.commit ?? process.env.REVIEW_COMMIT ?? "",
     trustProxy: options.trustProxy ?? process.env.REVIEW_TRUST_PROXY === "true",
@@ -58,7 +61,9 @@ function createReviewServer(options = {}) {
     const actual = scryptSync(password, salt, 64);
     return timingSafeEqual(actual, Buffer.from(key, "hex"));
   }
-  const hasBootstrapHash = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(config.adminHash);
+  const hasBootstrapHash = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(
+    config.adminHash
+  );
   const configured =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.adminEmail) &&
     (hasBootstrapHash || config.adminPassword.length >= 12);
@@ -156,6 +161,64 @@ function createReviewServer(options = {}) {
           configured,
           published,
         });
+      if (
+        req.method === "GET" &&
+        (route === "/review/tools/" ||
+          /^\/review\/(apps|tools)\/\d+\/$/.test(route))
+      ) {
+        if (route.startsWith("/review/tools/") && !published)
+          fail(503, "출시 승인 확인 후 서비스를 사용할 수 있습니다.");
+        const files = buildStore(config.buildsDir, { create: false });
+        if (route === "/review/tools/") {
+          const escape = (value) =>
+            String(value).replace(
+              /[&<>"']/g,
+              (c) =>
+                ({
+                  "&": "&amp;",
+                  "<": "&lt;",
+                  ">": "&gt;",
+                  '"': "&quot;",
+                  "'": "&#39;",
+                }[c])
+            );
+          const tools = files.list().filter((item) => item.target === "tools");
+          const links = tools
+            .map(
+              (item) =>
+                `<li><a href="/review/${item.target}/${item.taskId}/">${escape(
+                  item.title
+                )}</a> <span>${
+                  item.target === "apps" ? "독립 도구" : "리뷰 도구"
+                }</span></li>`
+            )
+            .join("");
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          return res.end(
+            `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>도구 · 리뷰데스크</title><link rel="stylesheet" href="/review/style.css"><body><header class="site-header"><a class="brand" href="/review/">리뷰데스크</a></header><main><h1>바로 쓰는 도구</h1><p>입력은 도구 화면 안에서 처리되며 서버에 저장되지 않습니다.</p>${
+              tools.length
+                ? "<ul>" + links + "</ul>"
+                : "<p>공개된 도구가 아직 없습니다.</p>"
+            }</main></body></html>`
+          );
+        }
+        const match = route.match(/^\/review\/(apps|tools)\/(\d+)\/$/);
+        let artifact;
+        try {
+          artifact = files.read(match[1], Number(match[2]));
+        } catch {
+          fail(404, "공개된 도구가 없습니다.");
+        }
+        if (!artifact || artifact.status === "STOPPED")
+          fail(404, "공개된 도구가 없습니다.");
+        res.setHeader(
+          "Content-Security-Policy",
+          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        );
+        res.setHeader("X-Review-SHA256", artifact.sha256);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end(artifact.html);
+      }
       if (!published)
         fail(503, "출시 승인 확인 후 서비스를 사용할 수 있습니다.");
       if (req.method === "GET" && route === "/") {

@@ -11,6 +11,7 @@ const env = {
 };
 const config = settings(env);
 function fixture({
+  from = config.commitSha,
   localStats = false,
   live = false,
   valid = true,
@@ -23,7 +24,7 @@ function fixture({
     taskId: 42,
     lease: "opaque",
     siteUrl: config.siteUrl,
-    commitSha: config.commitSha,
+    commitSha: from,
   };
   const tick = runner({ ...config, localStats }, {
     publish(v) {
@@ -95,6 +96,14 @@ test("monitor reports zero and never deploys", async () => {
   assert.equal(await f.tick(), 300000);
   assert.equal(f.progress.at(-1).revenueKrw, 0);
   assert.deepEqual(f.writes, []);
+});
+test("only the pinned live pilot may advance after public checks", async () => {
+  for (const [from,failPublic,ok] of [[config.upgradeFrom,false,true],[config.upgradeFrom,true,false],["b".repeat(40),false,false]]) {
+    const f=fixture({live:true,from,failPublic});
+    await f.tick();
+    assert.equal(f.progress[0].commitSha,ok?config.commitSha:undefined);
+    assert.equal(f.progress[0].health,ok?"OK":"ERROR");
+  }
 });
 test("NAS loopback statistics use only the private port", async () => {
   const f = fixture({ live: true, localStats: true });

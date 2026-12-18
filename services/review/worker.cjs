@@ -1,6 +1,7 @@
 "use strict";
 // Only a prebuilt review-market image can be promoted. No task text is executed.
 const fs = require("node:fs");
+const { buildRunner } = require("./build-worker.cjs");
 const { execFileSync } = require("node:child_process");
 const { setTimeout: sleep } = require("node:timers/promises");
 function settings(env) {
@@ -23,9 +24,11 @@ function settings(env) {
     siteUrl: origin + "/review/",
     api: office + "/api/company-worker",
     commitSha: env.REVIEW_COMMIT,
+    upgradeFrom: "17449b60c7d2f469f00c7534b77c2130a0596596",
     token: env.COMPANY_WORKER_TOKEN,
     stats: env.REVIEW_STATS_TOKEN,
     localStats: env.REVIEW_LOCAL_STATS === "true",
+    buildsDir: env.REVIEW_BUILDS_DIR || "/gate/builds",
   };
 }
 async function request(url, token, body) {
@@ -149,7 +152,8 @@ function runner(
     }
   }
   async function monitor(job) {
-    if (job.siteUrl !== siteUrl || job.commitSha !== commitSha)
+    const upgraded = config.upgradeFrom && job.commitSha === config.upgradeFrom && job.commitSha !== commitSha;
+    if (job.siteUrl !== siteUrl || (!upgraded && job.commitSha !== commitSha))
       return progress(job, "LIVE", "실행 버전 또는 접속 주소가 다릅니다.", {
         health: "ERROR",
       });
@@ -178,6 +182,9 @@ function runner(
     } catch {
       message += " · 수수료 최신 집계 실패";
     }
+    if (upgraded) {
+      Object.assign(evidence, {commitSha, testSummary: "서버·도구 검증 및 모바일·PC 화면 테스트 통과"});
+    }
     return progress(job, "LIVE", message, evidence);
   }
   return async function tick() {
@@ -193,7 +200,19 @@ function runner(
 }
 module.exports = { runner, settings };
 if (require.main === module) {
-  const tick = runner(settings(process.env));
+  const config = settings(process.env);
+  const tick = runner(config);
+  const buildTick = buildRunner(config, { call: request });
+  (async () => {
+    for (;;) {
+      try {
+        await buildTick();
+      } catch {
+        console.error("Tool release check unavailable.");
+      }
+      await sleep(20000);
+    }
+  })();
   (async () => {
     for (;;) {
       try {
