@@ -1,6 +1,12 @@
 <template>
-  <main class="company-page">
-    <header class="office-header">
+  <main
+    class="company-page"
+    :class="{ 'detail-mode': mobileDetail }"
+  >
+    <header
+      v-show="!mobileDetail"
+      class="office-header"
+    >
       <div>
         <p class="eyebrow">
           AI COMPANY · WORKSPACE
@@ -16,6 +22,26 @@
         {{ loading ? "확인 중…" : "현황 새로고침" }}
       </button>
     </header>
+    <div
+      v-if="mobileDetail"
+      class="detail-nav"
+    >
+      <button
+        class="secondary"
+        aria-label="업무 목록"
+        @click="backToList"
+      >
+        ← 업무 목록
+      </button>
+      <span>오늘 AI {{ used ?? "—" }} / {{ limit ?? "—" }}</span>
+      <button
+        class="secondary"
+        :disabled="busy || loading || autoRunning"
+        @click="load"
+      >
+        새로고침
+      </button>
+    </div>
     <p
       v-if="error"
       class="error"
@@ -30,6 +56,7 @@
       {{ notice }}
     </p>
     <section
+      v-show="!mobileDetail"
       class="overview"
       aria-label="회사 현황"
     >
@@ -43,10 +70,11 @@
         <span>승인 완료</span><strong>{{ loaded ? count("APPROVED") : "—" }}</strong>
       </article>
       <article>
-        <span>오늘 AI 호출 / 한도 (KST)</span><strong>{{ used ?? "—" }} <small>/ {{ limit ?? "—" }}</small></strong>
+        <span title="한국 시간 기준">오늘 AI</span><strong>{{ used ?? "—" }} <small>/ {{ limit ?? "—" }}</small></strong>
       </article>
     </section>
     <details
+      v-show="!mobileDetail"
       ref="createForm"
       class="create-card"
     >
@@ -82,10 +110,12 @@
       </form>
     </details>
     <CompanyRoutines
+      v-show="!mobileDetail"
       :tasks="tasks"
       @draft="useDraft"
     />
     <nav
+      v-show="!mobileDetail"
       class="view-tabs"
       aria-label="대표실 화면"
     >
@@ -94,12 +124,14 @@
         :key="item.id"
         :class="{ active: view === item.id }"
         :aria-pressed="view === item.id"
-        @click="view = item.id"
+        :disabled="busy || autoRunning || loading"
+        @click="canLeaveDetail() && changeView(item.id)"
       >
         {{ item.label }}
       </button>
     </nav>
     <section
+      v-show="!mobileDetail && !['approvals', 'done'].includes(view)"
       class="organization"
       aria-label="부서별 업무 필터"
     >
@@ -108,41 +140,45 @@
       </div>
       <div class="department-list">
         <button
+          :disabled="busy || autoRunning || loading"
           :class="{ selected: department === 'ALL' }"
           :aria-pressed="department === 'ALL'"
-          @click="department = 'ALL'"
+          @click="canLeaveDetail() && (department = 'ALL')"
         >
           전체 부서
         </button><button
           v-for="role in roles"
+          :disabled="busy || autoRunning || loading"
           :key="role.id"
           :class="{ selected: department === role.id }"
           :aria-pressed="department === role.id"
-          @click="department = role.id"
+          @click="canLeaveDetail() && (department = role.id)"
         >
           {{ role.label }}
         </button>
       </div>
       <small>부서 필터는 현재 담당 차례를 기준으로 합니다.</small>
     </section>
-    <label class="search">{{ view === "knowledge" ? "업무·회의 결과 검색" : "업무 검색"
-    }}<input
-      v-model="query"
+    <label
+      v-show="!mobileDetail"
+      class="search"
+    ><span>{{ view === "knowledge" ? "업무·회의 결과 검색" : "업무 검색"
+    }}</span><input
+      :disabled="busy || autoRunning || loading"
+      :value="query"
+      @input="searchTasks"
       type="search"
       placeholder="업무명, 지시 또는 역할별 결과 검색"
     ></label>
     <div class="workspace">
       <section
+        v-show="!mobileDetail"
         class="task-list"
         aria-label="업무 목록"
       >
         <h2>
           {{
-            view === "approvals"
-              ? "승인함"
-              : view === "knowledge"
-                ? "지식 검색 결과"
-                : "프로젝트"
+            views.find(item => item.id === view)?.label
           }}
           <small>{{ filtered.length }}</small>
         </h2>
@@ -163,16 +199,17 @@
           v-for="task in filtered"
           :key="task.id"
           class="task-row"
-          :class="{ selected: selectedId === task.id }"
-          :disabled="busy || autoRunning"
-          :aria-pressed="selectedId === task.id"
+          :class="{ selected: !mobile && selectedId === task.id, pending: task.status === 'REVIEW' }"
+          :disabled="busy || autoRunning || loading"
+          :aria-pressed="!mobile && selectedId === task.id"
           @click="select(task.id)"
         >
           <span class="task-top"><span class="badge">{{ statusLabel(task.status) }}</span><small>{{ time(task.updatedAt) }}</small></span><strong>{{ task.title }}</strong><span class="task-brief">{{ task.brief }}</span><span class="progress-label">{{ completed(task) }} / {{ (task.steps || []).length }} 역할 완료 ·
-            {{ roleLabel(nextRole(task)) }}</span>
+            {{ nextRole(task) ? roleLabel(nextRole(task)) : statusLabel(task.status) }}</span>
         </button>
       </section>
       <section
+        v-if="!mobile || mobileDetail"
         ref="detail"
         class="task-detail"
         aria-label="업무 상세"
@@ -184,15 +221,21 @@
             <h2>{{ selected.title }}</h2>
             <span class="badge">{{ statusLabel(selected.status) }}</span>
           </header>
-          <p class="brief">
-            {{ selected.brief }}
-          </p>
-          <p class="meta">
-            등록 {{ time(selected.createdAt) }} · 최근 갱신
-            {{ time(selected.updatedAt) }}
-          </p>
+          <details
+            :key="selected.id"
+            :open="!mobile || !completed(selected)"
+            class="brief-info"
+          >
+            <summary>업무 지시 · 상세 정보</summary>
+            <p class="brief">
+              {{ selected.brief }}
+            </p>
+            <p class="meta">
+              등록 {{ time(selected.createdAt) }} · 최근 갱신 {{ time(selected.updatedAt) }}
+            </p>
+          </details>
           <p
-            v-if="selected.feedback"
+            v-if="selected.feedback && !selected.revisionBrief?.includes(selected.feedback)"
             class="feedback"
           >
             <strong>최근 처리 안내</strong><br>{{ selected.feedback }}
@@ -207,9 +250,11 @@
             class="workflow"
             aria-label="역할 진행"
           >
-            <div
+            <button
               v-for="role in assignedRoles(selected)"
               :key="role.id"
+              :disabled="busy || autoRunning || loading || !reportFor(selected, role.id)"
+              @click="showReport(role.id)"
               :class="{
                 done: reportFor(selected, role.id),
                 current: nextRole(selected) === role.id,
@@ -217,17 +262,19 @@
             >
               <small>{{ role.label }}</small><strong>{{
                 reportFor(selected, role.id)
-                  ? "결과 등록"
+                  ? "결과 보기"
                   : nextRole(selected) === role.id
                     ? "현재 차례"
                     : "미수행"
               }}</strong>
-            </div>
+            </button>
           </div>
           <PlanningReply
+            ref="replyPanel"
             v-if="['ACTIVE', 'REVIEW'].includes(selected.status) && completed(selected) > 0 && !autoRunning"
             :key="selected.id + ':' + selected.version"
             :task="selected"
+            :draft-key="draftKey"
             :disabled="busy || !canAct"
             @reply="reply"
             @dirty="replyDirty = $event"
@@ -364,7 +411,10 @@
               처음부터 다시 요청
             </button>
           </section>
-          <section class="meeting">
+          <section
+            v-if="!['ACTIVE', 'REVIEW'].includes(selected.status)"
+            class="meeting"
+          >
             <h3>팀 회의 · 역할별 결과</h3>
             <p>
               아래 내용은 각 역할의 실제 반환 결과입니다. 아직 실행하지 않은
@@ -372,8 +422,9 @@
             </p>
             <details
               v-for="role in assignedRoles(selected)"
+              :data-report="role.id"
               :key="role.id"
-              :open="!!reportFor(selected, role.id)"
+              :open="!mobile && !!reportFor(selected, role.id)"
             >
               <summary>
                 {{ role.label }}
@@ -429,12 +480,35 @@
           >
             업무 취소
           </button>
+          <nav
+            v-if="mobileDetail && ['ACTIVE','REVIEW'].includes(selected.status)"
+            class="step-bar"
+            aria-label="업무 바로가기"
+          >
+            <button
+              v-if="completed(selected) && !autoRunning"
+              class="secondary"
+              @click="jump('.role-feedback')"
+            >
+              보고서
+            </button>
+            <button
+              v-if="completed(selected) && !autoRunning"
+              class="secondary"
+              @click="jump('.role-feedback fieldset')"
+            >
+              회신 작성
+            </button>
+            <button @click="jump('.action-panel')">
+              {{ autoRunning ? "진행 상황" : selected.status === "REVIEW" ? "승인 검토" : roleLabel(nextRole(selected)) + " 실행 설정" }}
+            </button>
+          </nav>
         </template>
         <div
           v-else
           class="empty-detail"
         >
-          <h2>검토할 업무를 선택하세요</h2>
+          <h2>{{ loading ? "업무 확인 중…" : mobileDetail ? "업무를 찾을 수 없습니다" : "검토할 업무를 선택하세요" }}</h2>
           <p>팀의 진행 상황과 역할별 결과를 이곳에서 확인합니다.</p>
         </div>
       </section>
@@ -442,7 +516,8 @@
   </main>
 </template>
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter, onBeforeRouteUpdate, onBeforeRouteLeave } from "vue-router";
 import { useStore } from "vuex";
 import { revenueDraft, takeDraft } from "@/utils/companyDraft";
 import { getCompany, createTask, actOnTask } from "@/api/companyApi";
@@ -459,7 +534,9 @@ const roles = [
 ];
 const views = [
   { id: "tasks", label: "업무 현황" },
+  { id: "active", label: "진행 중" },
   { id: "approvals", label: "승인함" },
+  { id: "done", label: "완료" },
   { id: "knowledge", label: "지식 검색" },
 ];
 const tasks = ref([]),
@@ -494,6 +571,67 @@ const error = computed(() =>
 const canAct = computed(
   () => loaded.value && !loading.value && !readError.value
 );
+const route = useRoute();
+const router = useRouter();
+const mobileQuery = window.matchMedia("(max-width: 800px)");
+const mobile = ref(mobileQuery.matches);
+const mobileDetail = computed(() => mobile.value && !!route.query.task);
+const replyPanel = ref(null);
+function showReport(role) {
+  if (replyPanel.value) {
+    replyPanel.value.selectRole(role);
+    jump(".role-feedback");
+  } else {
+    const panel = detail.value?.querySelector(`[data-report="${role}"]`);
+    if (panel) {
+      panel.open = true;
+      panel.scrollIntoView({ block: "start" });
+    }
+  }
+}
+const draftKey = computed(() => {
+  const user = store.getters["auth/user"]?.username;
+  const task = selected.value;
+  return user && task ? `company:reply:v1:${encodeURIComponent(user)}:${task.id}:${task.version}` : "";
+});
+let listPosition = 0;
+let returnButton;
+function jump(selector) {
+  detail.value?.querySelector(selector)?.scrollIntoView({ block: "start" });
+}
+function backToList() {
+  if (window.history.state?.companyList) router.back();
+  else router.replace({ path: route.path, query: { ...route.query, task: undefined } });
+}
+function canLeaveDetail() {
+  if (busy.value || autoRunning.value) return false;
+  return !(feedback.value || codeResult.value) ||
+    window.confirm("입력 중인 전체 재작업 지시나 개발 결과를 버릴까요?");
+}
+onBeforeRouteUpdate((to, from) => to.query.task === from.query.task || canLeaveDetail());
+onBeforeRouteLeave(() => {
+  if (!store.getters["auth/isAuthenticated"]) return true;
+  if (autoRunning.value) autoStop.value = true;
+  return !(feedback.value || codeResult.value) || window.confirm("입력 중인 전체 재작업 지시나 개발 결과를 버릴까요?");
+});
+function resize() {
+  mobile.value = mobileQuery.matches;
+}
+watch(() => route.query.task, async (id) => {
+  if (route.path !== "/company") return;
+  resetReview();
+  selectedId.value = tasks.value.find(t => String(t.id) === id)?.id ?? null;
+  notice.value = "";
+  actionError.value = "";
+  await nextTick();
+  if (id) {
+    window.scrollTo(0, 0);
+    detail.value?.focus({ preventScroll: true });
+  } else {
+    returnButton?.focus({ preventScroll: true });
+    window.scrollTo(0, listPosition);
+  }
+});
 const selected = computed(() =>
   tasks.value.find((t) => t.id === selectedId.value)
 );
@@ -535,14 +673,33 @@ const filtered = computed(() =>
   tasks.value.filter(
     (task) =>
       (view.value !== "approvals" || task.status === "REVIEW") &&
+      (view.value !== "active" || task.status === "ACTIVE") &&
+      (view.value !== "done" || task.status === "APPROVED") &&
       (department.value === "ALL" || nextRole(task) === department.value) &&
       (!query.value.trim() ||
         [task.title, task.brief, ...(task.steps || []).map((s) => s.report)]
           .join(" ")
           .toLowerCase()
           .includes(query.value.trim().toLowerCase()))
-  )
+  ).sort((a, b) => Number(b.status === "REVIEW") - Number(a.status === "REVIEW"))
 );
+function changeView(id) {
+  view.value = id;
+  department.value = "ALL";
+  query.value = "";
+}
+function searchTasks(event) {
+  if (!canLeaveDetail()) {
+    event.target.value = query.value;
+    return;
+  }
+  query.value = event.target.value;
+}
+watch([filtered, mobile], ([rows]) => {
+  if (mobile.value || rows.some(t => t.id === selectedId.value)) return;
+  resetReview();
+  selectedId.value = rows[0]?.id ?? null;
+});
 function resetReview() {
   replyDirty.value = false;
   externalConfirmed.value = false;
@@ -551,17 +708,17 @@ function resetReview() {
   codeResult.value = "";
 }
 async function select(id) {
-  if (busy.value || autoRunning.value) return;
-  if (
-    (replyDirty.value || feedback.value || codeResult.value) &&
-    !window.confirm("입력 중인 수정 지시·개발 결과를 버리고 업무를 바꿀까요?")
-  )
+  if (!canLeaveDetail()) return;
+  if (mobile.value) {
+    listPosition = window.scrollY;
+    returnButton = document.activeElement;
+    await router.push({ path: route.path, query: { ...route.query, task: String(id) }, state: {companyList:true} });
     return;
+  }
+  if (selectedId.value === id) return;
   selectedId.value = id;
   resetReview();
   await nextTick();
-  if (window.innerWidth < 800)
-    detail.value?.scrollIntoView({ block: "start", behavior: "smooth" });
   detail.value?.focus({ preventScroll: true });
 }
 async function load() {
@@ -587,8 +744,10 @@ async function load() {
     used.value = Number.isFinite(data.used) ? data.used : null;
     limit.value = Number.isFinite(data.limit) ? data.limit : null;
     loaded.value = true;
-    if (!tasks.value.some((t) => t.id === selectedId.value)) {
-      selectedId.value = tasks.value[0]?.id ?? null;
+    if (mobile.value) {
+      selectedId.value = tasks.value.find(t => String(t.id) === route.query.task)?.id ?? null;
+    } else if (!tasks.value.some((t) => t.id === selectedId.value)) {
+      selectedId.value = filtered.value.find(t => String(t.id) === route.query.task)?.id ?? filtered.value[0]?.id ?? null;
       resetReview();
     }
   } catch (failure) {
@@ -604,10 +763,11 @@ async function load() {
 async function create() {
   if (busy.value || !canAct.value || !title.value.trim() || !brief.value.trim())
     return;
-  if (!confirmDiscard()) return;
+  if (!canLeaveDetail()) return;
   busy.value = true;
   actionError.value = "";
   notice.value = "";
+  let newId;
   try {
     const previousIds = new Set(tasks.value.map((task) => task.id));
     const response = await createTask({
@@ -617,6 +777,8 @@ async function create() {
     if (disposed) return;
     const created = response?.tasks?.find((task) => !previousIds.has(task.id));
     if (created) {
+      newId = created.id;
+      tasks.value = response.tasks;
       selectedId.value = created.id;
       resetReview();
       view.value = "tasks";
@@ -637,6 +799,10 @@ async function create() {
     if (!disposed) busy.value = false;
   }
   if (!disposed) await load();
+  if (!disposed && newId && mobile.value) {
+    createForm.value.open = false;
+    await select(newId);
+  }
 }
 function confirmDiscard(action) {
   const pending = (replyDirty.value && !["REWORK", "DECIDE"].includes(action)) ||
@@ -659,6 +825,7 @@ async function act(action, text, automatic = false, role) {
   if (action === "APPROVE" && !approvalConfirmed.value) return false;
   if (!automatic && !confirmDiscard(action)) return false;
   const task = selected.value,
+    submittedKey = draftKey.value,
     expected = nextRole(task),
     before = task.version;
   busy.value = true;
@@ -686,6 +853,19 @@ async function act(action, text, automatic = false, role) {
         updated?.feedback ||
         "역할 결과가 생성되지 않았습니다. 현황을 확인한 뒤 다시 시도하세요.";
     } else {
+      if (submittedKey) {
+        try {
+          sessionStorage.removeItem(submittedKey);
+        } catch {
+          // Storage can be unavailable in private browsing.
+        }
+      }
+      if (!mobile.value && updated && (
+        (view.value === "approvals" && updated.status !== "REVIEW") ||
+        (view.value === "active" && updated.status !== "ACTIVE") ||
+        (department.value !== "ALL" && nextRole(updated) !== department.value) ||
+        query.value.trim()
+      )) changeView("tasks");
       resetReview();
       notice.value = action === "REWORK"
         ? roleLabel(role) + "부터 다시 진행합니다. 실행 버튼을 눌러주세요."
@@ -702,6 +882,10 @@ async function act(action, text, automatic = false, role) {
     if (!disposed) busy.value = false;
   }
   if (!disposed) await load();
+  if (!disposed && success && mobileDetail.value && !automatic) {
+    await nextTick();
+    window.scrollTo(0, 0);
+  }
   return (
     success &&
     !readError.value &&
@@ -773,6 +957,7 @@ function cancel() {
 }
 const store = useStore();
 onMounted(() => {
+  mobileQuery.addEventListener("change", resize);
   load();
   const draft = takeDraft(store.getters["auth/user"]);
   if (draft) {
@@ -781,6 +966,7 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
+  mobileQuery.removeEventListener("change", resize);
   disposed = true;
   autoStop.value = true;
   revision++;
@@ -1044,11 +1230,17 @@ textarea {
   gap: 6px;
   margin: 20px 0;
 }
-.workflow > div {
+.workflow > button {
   padding: 12px 8px;
+  min-height: 52px;
+  border: 1px solid transparent;
+  color: var(--text-primary);
+  text-align: left;
   border-radius: 8px;
   background: var(--surface-2);
 }
+.workflow button:disabled { opacity: 1; }
+.meeting details { scroll-margin-top: 142px; }
 .workflow small,
 .workflow strong {
   display: block;
@@ -1069,6 +1261,27 @@ textarea {
   background: var(--surface-2);
   border-radius: var(--radius-control);
   margin: 18px 0;
+}
+.auto-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.auto-actions button {
+  flex: 1 1 150px;
+}
+.brief-info summary {
+  padding: 12px 0;
+  color: var(--text-secondary);
+}
+.task-row.pending .badge {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+.task-row, .task-detail {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .check {
   display: flex;
@@ -1110,34 +1323,146 @@ textarea {
 }
 @media (max-width: 800px) {
   .company-page {
-    padding: 20px 14px 40px;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 12px 40px;
+  }
+  .company-page.detail-mode {
+    padding-top: 74px;
+    padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+  .resources {
+    order: 1;
+    margin-top: 16px;
   }
   .overview {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 1.25fr;
+    gap: 0;
+    background: var(--surface);
+    border-radius: var(--radius-card);
+    border: 1px solid var(--card-border);
+    margin-bottom: 12px;
   }
   .overview article {
-    padding: 14px;
+    padding: 10px 0;
+    text-align: center;
+    border: none;
+    background: transparent;
+  }
+  .overview strong {
+    font-size: 19px;
+    margin-top: 4px;
+  }
+  .overview small {
+    font-size: 12px;
   }
   .office-header {
-    align-items: flex-start;
-    flex-direction: column;
+    margin-bottom: 10px;
+    gap: 6px;
   }
-  .office-header button {
-    width: 100%;
+  h1 { font-size: 24px; }
+  .office-header p, .create-card summary span,
+  .organization > div:first-child, .organization small, .search span {
+    display: none;
+  }
+  .create-card summary {
+    color: var(--accent);
+    padding: 12px 14px;
+  }
+  .organization {
+    padding: 0;
+    border: none;
+    background: transparent;
+  }
+  .view-tabs, .department-list {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .view-tabs { margin: 12px 0 6px; }
+  .view-tabs button, .department-list button {
+    padding: 6px 0;
+    font-size: clamp(12px, 3.3vw, 14px);
+    letter-spacing: -.04em;
+  }
+  .department-list button:not(.selected) { border-color: transparent; }
+  .search {
+    margin: 8px 0 12px;
+    max-width: none;
+  }
+  .search input, textarea, input:not([type="checkbox"]) {
+    font-size: 16px;
   }
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .task-detail {
-    padding: 16px;
+    padding: 12px;
   }
   .task-list {
-    max-height: 420px;
-    overflow-y: auto;
+    padding: 0;
+    background: transparent;
+    border: none;
+  }
+  .task-list h2 {
+    font-size: 15px;
+    margin: 4px 2px 10px;
+  }
+  .task-row { padding: 14px; gap: 8px; }
+  .task-row strong { font-size: 16px; }
+  .task-row .task-brief {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .detail-nav {
+    position: fixed;
+    inset-inline: 0;
+    top: 68px;
+    z-index: 10;
+    background: var(--surface);
+    padding: 4px 12px;
+    border-bottom: 1px solid var(--card-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 10px;
+  }
+  .detail-nav button, .step-bar button { padding: 9px; }
+  .workflow > button { padding: 10px 2px; text-align: center; }
+  .workflow { gap: 4px; }
+  .step-bar {
+    position: fixed;
+    bottom: 0;
+    inset-inline: 0;
+    z-index: 20;
+    display: flex;
+    gap: 6px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    border-top: 1px solid var(--card-border);
+  }
+  .step-bar button { flex: 1; }
+  .step-bar button:last-child { flex: 1.5; }
+  .task-detail :deep(input), .task-detail :deep(textarea), .task-detail :deep(button) {
+    scroll-margin-top: 132px;
+    scroll-margin-bottom: 90px;
+  }
+  .task-detail :deep(.role-feedback), .task-detail :deep(fieldset), .action-panel {
+    scroll-margin-top: 134px;
   }
   .action-panel {
     padding: 14px;
   }
+  .check {
+    min-height: 44px;
+    font-size: 14px;
+    align-items: center;
+  }
+  .check input { width: 20px; height: 20px; flex-shrink: 0; margin: 0; }
   .action-panel > button {
     width: 100%;
   }

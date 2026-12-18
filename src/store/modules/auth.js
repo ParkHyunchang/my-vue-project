@@ -28,6 +28,13 @@ const mutations = {
     state.isAuthenticated = !!user;
   },
   LOGOUT(state) {
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith("company:reply:v1:")) sessionStorage.removeItem(key);
+      }
+    } catch {
+      // Storage restrictions must not prevent logout.
+    }
     state.user = null;
     state.isAuthenticated = false;
   },

@@ -6,10 +6,16 @@
   >
     <h3>역할별 결과 검토</h3>
     <p>역할별 결과를 읽고 방향을 선택하거나 재검토 의견을 남겨주세요.</p>
+    <p
+      class="hint"
+      role="status"
+    >
+      {{ draftNotice }}
+    </p>
     <label class="field">검토할 역할<select
       :value="activeRole"
       :disabled="disabled"
-      @change="changeRole"
+      @change="selectRole($event.target.value)"
     >
       <option
         v-for="step in completedSteps"
@@ -20,10 +26,12 @@
       </option>
     </select></label>
     <details
+      ref="original"
       class="original"
       open
     >
       <summary>{{ roleLabel(activeRole) }} 보고서 원문</summary>
+      <small class="hint">제공자 {{ completedSteps.find(step => step.role === activeRole)?.provider || "확인 필요" }}</small>
       <div
         ref="reportElement"
         class="report"
@@ -49,7 +57,11 @@
     <fieldset :disabled="disabled">
       <legend>진행할 방향</legend>
       <p class="hint">
-        보고서에서 가져온 후보입니다. 카드 하나를 누르거나 직접 입력하세요.
+        {{
+          options.length
+            ? "보고서에 명시된 선택안입니다. 카드 하나를 누르거나 직접 입력하세요."
+            : "명시된 선택안이 없습니다. 원하는 방향을 직접 입력하거나 의견을 남겨주세요."
+        }}
       </p>
       <label
         v-for="(option, index) in options"
@@ -119,8 +131,8 @@
           초기화하고 다시 검토합니다.
         </p>
         <p>
-          <strong>방향 선택:</strong> 선택한 역할의 결과는 유지하고 후속 역할 결과만
-          초기화합니다. 마지막 역할이면 대표 검토 상태를 유지합니다.
+          <strong>방향 선택:</strong> 선택한 역할의 결과는 유지하고 후속 역할
+          결과만 초기화합니다. 마지막 역할이면 대표 검토 상태를 유지합니다.
         </p>
         <p>
           이전 결과는 이력에 보존됩니다. 의견을 전달해도 AI 실행·개발·배포가
@@ -147,12 +159,13 @@
   </section>
 </template>
 <script setup>
-/* global defineProps, defineEmits */
+/* global defineProps, defineEmits, defineExpose */
 import { computed, ref, watch } from "vue";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 const props = defineProps({
   task: { type: Object, required: true },
   disabled: Boolean,
+  draftKey: { type: String, default: "" },
 });
 const emit = defineEmits(["reply", "dirty"]);
 const selected = ref(""),
@@ -165,6 +178,83 @@ const completedSteps = computed(() =>
   (props.task.steps || []).filter((step) => step.report?.trim())
 );
 const activeRole = ref(completedSteps.value.at(-1)?.role || "PLANNING");
+const drafts = ref({});
+const draftNotice = ref("");
+let restoring = false;
+function restoreRole() {
+  restoring = true;
+  const draft = drafts.value[activeRole.value] || {};
+  selected.value = draft.selected || "";
+  manual.value = draft.manual || "";
+  opinion.value = draft.opinion || "";
+  quote.value = draft.quote || "";
+  message.value = "";
+  restoring = false;
+}
+function saveDraft() {
+  if (restoring) return;
+  drafts.value[activeRole.value] = {
+    selected: selected.value,
+    manual: manual.value,
+    opinion: opinion.value,
+    quote: quote.value,
+  };
+  if (!props.draftKey) {
+    draftNotice.value =
+      "역할을 바꿔도 의견은 유지됩니다. 이 화면을 벗어나면 보존되지 않습니다.";
+    return;
+  }
+  try {
+    sessionStorage.setItem(
+      props.draftKey,
+      JSON.stringify({ activeRole: activeRole.value, roles: drafts.value })
+    );
+    draftNotice.value =
+      "이 탭에 역할별 회신을 임시 저장했습니다. 아직 전달하지 않았습니다.";
+  } catch {
+    draftNotice.value =
+      "임시 저장을 사용할 수 없습니다. 화면을 벗어나기 전에 의견을 복사해 주세요.";
+  }
+}
+watch(
+  () => props.draftKey,
+  (key) => {
+    drafts.value = {};
+    activeRole.value = completedSteps.value.at(-1)?.role || "PLANNING";
+    draftNotice.value = key
+      ? "작성한 회신은 이 탭에 임시 저장됩니다."
+      : "이 화면을 벗어나면 회신 초안이 보존되지 않습니다.";
+    if (key) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(key) || "null");
+        for (const step of completedSteps.value) {
+          const draft = saved?.roles?.[step.role];
+          if (
+            draft &&
+            ["selected", "manual", "opinion", "quote"].every(
+              (field) =>
+                typeof draft[field] === "string" && draft[field].length <= 3000
+            )
+          )
+            drafts.value[step.role] = draft;
+        }
+        if (
+          completedSteps.value.some((step) => step.role === saved?.activeRole)
+        )
+          activeRole.value = saved.activeRole;
+        if (Object.keys(drafts.value).length)
+          draftNotice.value =
+            "이 탭에 저장된 역할별 회신을 복원했습니다. 아직 전달하지 않았습니다.";
+      } catch {
+        draftNotice.value =
+          "임시 저장 내용을 읽지 못했습니다. 새 의견은 이 화면에서 작성할 수 있습니다.";
+      }
+    }
+    restoreRole();
+  },
+  { immediate: true }
+);
+watch([selected, manual, opinion, quote], saveDraft, { flush: "sync" });
 const roleLabel = (role) =>
   ({
     PLANNING: "기획",
@@ -177,22 +267,16 @@ const report = computed(
     completedSteps.value.find((step) => step.role === activeRole.value)
       ?.report || ""
 );
-function changeRole(event) {
-  if (selected.value || manual.value || opinion.value || quote.value) {
-    if (
-      !window.confirm("작성 중인 의견과 선택을 버리고 검토 역할을 바꿀까요?")
-    ) {
-      event.target.value = activeRole.value;
-      return;
-    }
-  }
-  activeRole.value = event.target.value;
-  selected.value = "";
-  manual.value = "";
-  opinion.value = "";
-  quote.value = "";
-  message.value = "";
+const original = ref(null);
+function selectRole(role) {
+  if (props.disabled || !completedSteps.value.some(step => step.role === role)) return;
+  saveDraft();
+  activeRole.value = role;
+  restoreRole();
+  saveDraft();
+  if (original.value) original.value.open = true;
 }
+defineExpose({ selectRole });
 const radioName = computed(
   () =>
     `planning-direction-${props.task.id}-${props.task.version}-${activeRole.value}`
@@ -206,10 +290,6 @@ const optionPrefix = /^(선택안\s*\d+)\s*\|\s*(?=\S)/;
 const optionTitle = (option) => option.match(optionPrefix)?.[1];
 const options = computed(() => {
   const lines = report.value.split(/\r?\n/);
-  const explicit = lines
-    .map((line) => plain(line.replace(/^\s*(?:[-*]\s+|#{1,6}\s+)?/, "")))
-    .filter((line) => /^선택안\s*\d+\s*\|\s*\S/.test(line));
-  if (explicit.length) return [...new Set(explicit)];
   const candidates = [];
   let code = false;
   for (const raw of lines) {
@@ -218,17 +298,14 @@ const options = computed(() => {
       continue;
     }
     if (code) continue;
-    const line = raw.trim();
-    if (/^\d+[.)]\s+\S/.test(line) || /^#{1,6}\s+\S/.test(line))
-      candidates.push(plain(line.replace(/^#{1,6}\s+/, "")));
+    const line = plain(
+      raw.replace(/^\s*(?:[-*]\s+|#{1,6}\s+|\d+[.)]\s+)?/, "")
+    );
+    if (/^선택안\s*\d+\s*\|\s*\S/.test(line)) candidates.push(line);
     else if (/^\|.+\|$/.test(line) && !/^\|[\s:|-]+\|$/.test(line)) {
       const cells = line.slice(1, -1).split("|").map(plain).filter(Boolean);
-      if (
-        cells.length &&
-        /선택안|대안|방안|옵션|^\d+[.)]?$/.test(cells[0]) &&
-        !/^(선택안|대안|방안|옵션)$/.test(cells[0])
-      )
-        candidates.push(cells.join(" · "));
+      if (cells.length && /^선택안\s*\d+$/.test(cells[0]) && cells.length > 1)
+        candidates.push(cells[0] + " | " + cells.slice(1).join(" · "));
     }
   }
   return [...new Set(candidates)].filter(Boolean);
@@ -251,7 +328,11 @@ const payload = computed(() =>
 );
 const valid = computed(() => !!payload.value && payload.value.length <= 3000);
 watch(
-  () => !!(selected.value || manual.value || opinion.value || quote.value),
+  () =>
+    !!(selected.value || manual.value || opinion.value || quote.value) ||
+    Object.values(drafts.value).some((draft) =>
+      Object.values(draft).some(Boolean)
+    ),
   (value) => emit("dirty", value),
   { immediate: true }
 );
@@ -289,6 +370,11 @@ function submit(action) {
   const hasLater =
     roleIndex >= 0 &&
     props.task.steps.slice(roleIndex + 1).some((step) => step.report?.trim());
+  if (
+    Object.entries(drafts.value).some(([role, draft]) =>
+      role !== activeRole.value && Object.values(draft).some(Boolean)
+    ) && !window.confirm("이번 회신을 보내면 다른 역할에 작성한 미전송 초안도 지워집니다. 계속할까요?")
+  ) return;
   if (
     hasLater &&
     !window.confirm(
@@ -489,7 +575,7 @@ textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-@media (max-width: 600px) {
+@media (max-width: 800px) {
   .planning-reply {
     padding: 14px;
   }
@@ -500,7 +586,8 @@ textarea:focus-visible {
     width: 100%;
   }
   .report {
-    max-height: 360px;
+    max-height: none;
+    overflow: visible;
   }
 }
 </style>

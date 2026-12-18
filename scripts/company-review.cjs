@@ -24,7 +24,9 @@ async function review(browser,width,role) {
       if(url.pathname.endsWith('/tasks')){
         data.tasks.unshift({...body,id:7+data.tasks.length,status:'ACTIVE',createdAt:new Date(),updatedAt:new Date(),version:0,history:[],steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:''}))});
       } else {
-        const t=data.tasks[0];
+        const taskId=Number(url.pathname.match(/\/tasks\/(\d+)/)?.[1]);
+        const t=data.tasks.find(task=>task.id===taskId);
+        assert.ok(t,'action must target an existing task');
         assert.equal(t.version++,body.version);
         actions.push(body.action);
         if(body.action==='APPROVE')t.status='APPROVED';
@@ -42,7 +44,7 @@ async function review(browser,width,role) {
           assert.ok(['RUN','CODEX_RESULT'].includes(body.action));
           const step=t.steps.find(s=>!s.report);
           assert.ok(step);
-          step.report=body.text||(step.role==='PLANNING'?'선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 매달 운영 비용을 먼저 계산하고 실제로 서비스를 이용할 고객을 모집한 다음 기능을 확장하는 방향으로 검증':'합성 검토 결과입니다.');
+          step.report=body.text||(step.role==='PLANNING'?'# 기획 검토 보고서\n## 시장 현황\n일반 설명 제목은 선택안이 아닙니다.\n선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 매달 운영 비용을 먼저 계산하고 실제로 서비스를 이용할 고객을 모집한 다음 기능을 확장하는 방향으로 검증\n## 결론\n추가 검토가 필요합니다.':'합성 검토 결과입니다.');
           step.provider=body.text?'CODEX_USER_SUBMITTED':'SYNTHETIC';
           if(!body.text)data.used++;
           if(t.steps.every(s=>s.report))t.status='REVIEW';
@@ -71,12 +73,33 @@ async function review(browser,width,role) {
     assert.equal(data.tasks.length,0);
     assert.equal(page.url(),origin+'/#/company');
     const click=name=>page.getByRole('button',{name,exact:true}).click();
+    const mobile=width<600;
+    const detailVisible=async()=>{
+      await page.locator('.task-detail').waitFor();
+      assert.equal(await page.locator('.task-list').isVisible(),!mobile);
+      if(mobile){
+        for(const selector of ['.create-card','.resources','.view-tabs'])assert.equal(await page.locator(selector).isVisible(),false);
+        assert.match(page.url(),/[?&]task=\d+/);
+      } else {
+        const list=await page.locator('.task-list').boundingBox(),detail=await page.locator('.task-detail').boundingBox();
+        assert.ok(list && detail && list.x+list.width<=detail.x+1,'desktop keeps side-by-side list and detail');
+      }
+    };
+    const backToList=async()=>{
+      if(mobile)await click('업무 목록');
+      await page.locator('.task-list').waitFor();
+      if(mobile)assert.equal(await page.locator('.task-detail').isVisible(),false);
+    };
     page.once('dialog',dialog=>dialog.accept());
     await click('수익형 서비스 기획 예시 불러오기');
     assert.ok((await page.locator('.create-card textarea').inputValue()).includes('손익분기점'));
     await page.locator('.create-card input').fill('모바일 업무 화면 개선');
     await page.locator('.create-card textarea').fill('업무 화면을 개발하고 검토해주세요.');
     await click('업무 등록');
+    await detailVisible();
+    await backToList();
+    await page.locator('.task-row').filter({hasText:'모바일 업무 화면 개선'}).click();
+    await detailVisible();
     await page.locator('.check input').first().check();
     await click('기획부 AI 실행');
     const planning=page.locator('.role-feedback[data-role="PLANNING"]');
@@ -85,6 +108,15 @@ async function review(browser,width,role) {
     assert.ok(data.tasks[0].steps[0].report);
     assert.ok(data.tasks[0].steps.slice(1).every(s=>!s.report));
     await planning.locator('textarea').fill('비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
+    if(mobile){
+      await page.reload({waitUntil:'networkidle',timeout:45000});
+      await detailVisible();
+      assert.equal(await planning.locator('textarea').inputValue(),'비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
+    }
+    await backToList();
+    await page.locator('.task-row').filter({hasText:'모바일 업무 화면 개선'}).click();
+    await detailVisible();
+    assert.equal(await planning.locator('textarea').inputValue(),'비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
     await planning.getByRole('button',{name:'재검토 요청',exact:true}).click();
     await page.getByRole('button',{name:'기획부 AI 실행',exact:true}).waitFor();
     assert.deepEqual(actions,['RUN','REWORK']);
@@ -94,6 +126,9 @@ async function review(browser,width,role) {
     await click('기획부 AI 실행');
     await planning.waitFor();
     const choices=planning.locator('.choice');
+    assert.equal(await choices.filter({hasText:'시장 현황'}).count(),0);
+    assert.equal(await choices.filter({hasText:'기획 검토 보고서'}).count(),0);
+    assert.equal(await choices.filter({hasText:'결론'}).count(),0);
     assert.ok(await choices.evaluateAll(nodes=>nodes.length===3 && nodes.every(n=>
       n.offsetHeight>=48 && n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth)));
     const pick=async index=>width<600 ? choices.nth(index).tap() : choices.nth(index).click();
@@ -110,6 +145,24 @@ async function review(browser,width,role) {
     assert.ok(data.tasks[0].steps.slice(1).every(s=>!s.report));
     await page.locator('.check input').first().check();
     await click('개발 전까지 자동 진행');
+    const roleReply=page.locator('.role-feedback');
+    await roleReply.locator('select').selectOption('DESIGN');
+    await roleReply.locator('textarea').fill('디자인 역할 임시 의견');
+    await page.locator('.workflow button').filter({hasText:'기획부'}).click();
+    assert.equal(await roleReply.locator('select').inputValue(),'PLANNING');
+    await roleReply.locator('textarea').fill('기획 역할 임시 의견');
+    await roleReply.locator('select').selectOption('DESIGN');
+    assert.equal(await roleReply.locator('textarea').inputValue(),'디자인 역할 임시 의견');
+    await backToList();
+    await page.locator('.task-row').filter({hasText:'모바일 업무 화면 개선'}).click();
+    await detailVisible();
+    assert.equal(await roleReply.locator('select').inputValue(),'DESIGN');
+    assert.equal(await roleReply.locator('textarea').inputValue(),'디자인 역할 임시 의견');
+    await roleReply.locator('textarea').fill('');
+    await roleReply.locator('select').selectOption('PLANNING');
+    assert.equal(await roleReply.locator('textarea').inputValue(),'기획 역할 임시 의견');
+    await roleReply.locator('textarea').fill('');
+    await roleReply.locator('select').selectOption('DESIGN');
     await page.locator('.bridge summary').click();
     const download=page.waitForEvent('download');
     await click('작업 파일 받기');
@@ -127,10 +180,25 @@ async function review(browser,width,role) {
     await page.locator('.check input').first().check();
     await click('개발 전까지 자동 진행');
     await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor();
+    await backToList();
+    await click('기획부');
+    await page.locator('.search input').fill('존재하지 않는 검색어');
+    await click('승인함');
+    assert.equal(await page.locator('.search input').inputValue(),'');
+    assert.equal(await page.locator('.task-row').count(),1);
+    await page.locator('.task-row').click();
+    await detailVisible();
     await page.locator('.check input').first().check();
     await click('업무 승인');
     await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor({state:'detached'});
     assert.deepEqual(actions,['RUN','REWORK','RUN','DECIDE','RUN','CODEX_RESULT','RUN','APPROVE']);
+    await detailVisible();
+    assert.equal(await page.locator('.task-detail > header h2').textContent(),'모바일 업무 화면 개선');
+    assert.ok((await page.locator('.task-detail header').innerText()).includes('승인'));
+    await backToList();
+    if(!mobile)await click('승인함');
+    assert.equal(await page.locator('.task-row').count(),0);
+    assert.equal(await page.locator('.task-detail > header').count(),0);
     await page.getByText('승인 자료 활용',{exact:false}).first().click();
     await page.locator('.doc summary').first().click();
     const exported=page.waitForEvent('download');
@@ -149,6 +217,7 @@ async function review(browser,width,role) {
     await page.locator('.create-card input').fill('전체 AI 검토 후 취소 확인');
     await page.locator('.create-card textarea').fill('네 역할의 보고서를 순서대로 검토할 테스트 업무입니다.');
     await click('업무 등록');
+    await detailVisible();
     await page.locator('.check input').first().check();
     page.once('dialog',dialog=>dialog.accept());
     await click('마지막까지 AI 검토');
