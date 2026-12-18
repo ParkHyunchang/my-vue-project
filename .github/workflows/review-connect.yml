@@ -73,15 +73,43 @@ jobs:
             test "$(sed -n 's/^COMPANY_WORKER_OWNER=//p' "$office/.env")" = "$owner"
             (cd "$office" && docker-compose up -d --no-deps backend)
             echo "Waiting for the authenticated release endpoint"
-            verified=no
-            for i in $(seq 1 25); do
-              sleep 6
-              if compose --profile release run --rm --no-deps -T worker node -e 'const e=process.env; (async()=>{const r=await fetch(e.COMPANY_ORIGIN+"/api/company-worker/live",{headers:{Authorization:"Bearer "+e.COMPANY_WORKER_TOKEN},signal:AbortSignal.timeout(6000),redirect:"error"});if(!r.ok||!Array.isArray(await r.json()))throw Error();const h=await fetch(e.REVIEW_ORIGIN+"/review/health",{signal:AbortSignal.timeout(6000),redirect:"error"});const d=await h.json();if(!d.ok||!d.configured||d.published||d.commitSha!==e.REVIEW_COMMIT)throw Error()})().catch(()=>process.exit(1))'; then
-                verified=yes
-                break
-              fi
+            # Wait for Spring once, then probe from the same isolated network as the worker.
+            for i in $(seq 1 45); do
+              status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3100/api/company-worker/live || true)
+              if [ "$status" = 401 ]; then break; fi
+              sleep 5
             done
-            test "$verified" = yes
+            test "$status" = 401
+            check_worker() {
+              compose --profile release run --rm --no-deps -T worker node -e '
+                const e = process.env;
+                async function check(name, url, headers) {
+                  const res = await fetch(url, {headers, signal: AbortSignal.timeout(9000), redirect: "error"});
+                  console.log("probe=" + name + ":" + res.status);
+                  if (!res.ok) throw Error();
+                  return res.json();
+                }
+                (async () => {
+                  const d = await check("review", e.REVIEW_ORIGIN + "/review/health", {});
+                  if (!d.ok || !d.configured || d.published || d.commitSha !== e.REVIEW_COMMIT) throw Error();
+                  const jobs = await check("office", e.COMPANY_ORIGIN + "/api/company-worker/live", {Authorization: "Bearer " + e.COMPANY_WORKER_TOKEN});
+                  if (!Array.isArray(jobs)) throw Error();
+                  const fs = require("node:fs");
+                  fs.accessSync("/gate", fs.constants.W_OK);
+                })().catch(err => {
+                  console.log("probe=" + (err.cause?.code || err.code || err.name));
+                  process.exitCode = 1;
+                });'
+            }
+            if ! check_worker; then
+              # Preserve the HTTPS host and certificate check on NASes without NAT loopback.
+              market=$(compose ps -q market)
+              gw=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$market")
+              printf '%s\n' "$gw" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' || exit 1
+              printf 'version: "2.4"\nservices:\n  worker:\n    extra_hosts:\n      - "hyunchang.synology.me:%s"\n' "$gw" > worker-route.yaml
+              compose() { docker-compose -p review-market -f compose.yaml -f worker-route.yaml "$@"; }
+              check_worker
+            fi
             compose --profile release up -d --no-deps worker
             sleep 6
             compose --profile release exec -T worker node -e 'if(!require("node:fs").existsSync("/gate"))process.exit(1)'
