@@ -282,6 +282,21 @@
 }
 
 .send-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.draft-link, .draft-btn {
+  min-height: 44px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+.draft-link { display: block; margin-left: auto; text-decoration: underline; text-underline-offset: 4px; }
+.draft-btn { color: var(--accent); border: 1px solid var(--card-border-strong); border-radius: var(--radius-control); padding: 0 12px; }
+@media (max-width: 640px) {
+  .chat-input-area:has(.draft-btn) { flex-wrap: wrap; }
+  .chat-input-area:has(.draft-btn) .chat-input { flex-basis: 100%; }
+  .draft-btn { margin-left: auto; }
+}
 .send-btn:not(:disabled):hover { opacity: 0.85; }
 
 .chat-login-prompt {

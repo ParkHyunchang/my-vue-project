@@ -135,17 +135,6 @@
             class="nav-item"
           >
             <router-link
-              to="/company"
-              @click="closeMenu"
-            >
-              AI 대표실
-            </router-link>
-          </li>
-          <li
-            v-if="isAdmin"
-            class="nav-item"
-          >
-            <router-link
               to="/admin"
               @click="closeMenu"
             >
@@ -362,8 +351,16 @@ export default {
     const isAuthenticated = computed(() => store.getters['auth/isAuthenticated']);
     const user = computed(() => store.getters['auth/user']);
     const userInitial = computed(() => user.value?.username?.charAt(0)?.toUpperCase() || '?');
-    const navigationMenus = computed(() => store.getters['menu/navigationMenus']);
     const isAdmin = computed(() => store.getters['auth/isAdmin']);
+    const navigationMenus = computed(() => {
+      const menus = store.getters['menu/navigationMenus'].filter(m => m.path !== '/company');
+      if (!isAdmin.value) return menus;
+      const chat = menus.find(m => m.path === '/chat');
+      const ordered = menus.filter(m => m !== chat);
+      ordered.splice(ordered.findIndex(m => m.path === '/') + 1, 0,
+        { path: '/company', navLabel: 'AI 대표실' }, ...(chat ? [chat] : []));
+      return ordered;
+    });
     watch([navigationMenus, isAdmin, isAuthenticated], () => {
       nextTick(() => updateScrollHint());
     });

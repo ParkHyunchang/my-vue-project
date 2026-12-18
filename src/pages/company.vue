@@ -55,6 +55,13 @@
       </summary>
       <form @submit.prevent="create">
         <fieldset :disabled="busy || autoRunning">
+          <button
+            type="button"
+            class="secondary"
+            @click="useDraft(revenueDraft)"
+          >
+            수익형 서비스 기획 예시 불러오기
+          </button>
           <label>업무 이름<input
             v-model="title"
             maxlength="200"
@@ -421,6 +428,8 @@
 </template>
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { useStore } from "vuex";
+import { revenueDraft, takeDraft } from "@/utils/companyDraft";
 import { getCompany, createTask, actOnTask } from "@/api/companyApi";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
@@ -727,7 +736,15 @@ function reviewResult(text) {
 function cancel() {
   if (window.confirm("이 업무를 취소할까요?")) act("CANCEL");
 }
-onMounted(load);
+const store = useStore();
+onMounted(() => {
+  load();
+  const draft = takeDraft(store.getters["auth/user"]);
+  if (draft) {
+    useDraft(draft);
+    notice.value = "채팅에서 가져온 초안입니다. 등록 전에 내용을 확인하세요. 새로고침하면 사라집니다.";
+  }
+});
 onBeforeUnmount(() => {
   disposed = true;
   autoStop.value = true;

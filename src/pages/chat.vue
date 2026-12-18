@@ -96,6 +96,14 @@ v-if="msg.streaming"
                 v-if="msg.streaming && !msg.content"
                 class="loading-dots"
               ><span>.</span><span>.</span><span>.</span></span>
+              <button
+                v-if="canDelegate && msg.role === 'user' && msg.content && !loading && !historyLoading"
+                type="button"
+                class="draft-link"
+                @click="delegate(msg.content)"
+              >
+                업무로 보내기
+              </button>
             </div>
           </div>
         </template>
@@ -130,6 +138,15 @@ v-if="msg.streaming"
           :disabled="loading || historyLoading"
         />
         <button
+          v-if="canDelegate && input.trim()"
+          class="draft-btn"
+          type="button"
+          :disabled="loading || historyLoading"
+          @click="delegate(input)"
+        >
+          업무로 보내기
+        </button>
+        <button
           class="send-btn"
           type="submit"
           :disabled="loading || historyLoading || !input.trim()"
@@ -150,6 +167,7 @@ v-if="msg.streaming"
 
 <script>
 import axios from '@/axios'
+import { prepareDraft, takeDraft } from '@/utils/companyDraft'
 
 export default {
   name: 'ChatPage',
@@ -166,6 +184,9 @@ export default {
     }
   },
   computed: {
+    canDelegate() {
+      return this.$store.getters['auth/isAdmin'] && !!this.username
+    },
     username() {
       return this.$store.getters['auth/user']?.username || ''
     },
@@ -178,6 +199,23 @@ export default {
     }
   },
   methods: {
+    async delegate(content) {
+      if (!this.canDelegate || this.loading || this.historyLoading || !content.trim()) return
+      if (content.trim().length > 12000) {
+        this.$store.dispatch('toast/showToast', { type: 'error', message: '업무 지시는 12,000자 이내로 줄여 주세요.' })
+        return
+      }
+      if (this.input.trim() && content !== this.input && !window.confirm('입력 중인 글은 사라집니다. 선택한 메시지만 대표실로 보낼까요?')) return
+      const user = this.$store.getters['auth/user']
+      prepareDraft(user, content.trim())
+      try {
+        const failure = await this.$router.push('/company')
+        if (failure || this.$router.currentRoute.value.path !== '/company') takeDraft(user)
+      } catch {
+        takeDraft(user)
+        this.$store.dispatch('toast/showToast', { type: 'error', message: '대표실을 열지 못했습니다. 다시 시도해 주세요.' })
+      }
+    },
     // ── 세션 로드 ──────────────────────────────────────────────
 
     loadUserSessions() {
@@ -203,6 +241,7 @@ export default {
     // ── 세션 관리 ──────────────────────────────────────────────
 
     startNewChat() {
+      if (this.loading) return
       this.sessionKey = ''
       this.messages = []
       this.historyLoading = false
@@ -210,6 +249,8 @@ export default {
     },
 
     switchSession(key) {
+      if (this.loading) return
+      this.messages = []
       this.sessionKey = key
       this.sidebarOpen = false
       this.loadHistory()
@@ -220,13 +261,15 @@ export default {
     loadHistory() {
       if (!this.sessionKey) return
       this.historyLoading = true
-      axios.get(`/api/chat/history/${this.sessionKey}`)
+      const key = this.sessionKey
+      axios.get(`/api/chat/history/${key}`)
         .then(res => {
+          if (this.sessionKey !== key) return
           this.messages = res.data.map(r => ({ role: r.role, content: r.content }))
           this.$nextTick(() => this.scrollToBottom())
         })
         .catch(() => {})
-        .finally(() => { this.historyLoading = false })
+        .finally(() => { if (this.sessionKey === key) this.historyLoading = false })
     },
 
     // ── 메시지 전송 (SSE 스트리밍) ─────────────────────────────

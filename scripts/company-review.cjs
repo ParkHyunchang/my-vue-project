@@ -40,10 +40,28 @@ async function review(browser,width,role) {
     return route.fulfill({json:data});
   });
   try {
-    await page.goto(origin+'/#/company',{waitUntil:'networkidle',timeout:45000});
-    if(role!=='admin'){assert.ok(!page.url().endsWith('/company'));return;}
+    await page.goto(origin+'/#/chat',{waitUntil:'networkidle',timeout:45000});
+    const links=await page.locator('.nav-item a').evaluateAll(nodes=>nodes.map(n=>n.hash));
+    const message='사진 서비스 수요 조사\n비용 비교도 포함';
+    await page.locator('.chat-input').fill(message);
+    if(role!=='admin'){
+      assert.ok(!links.includes('#/company'));
+      assert.equal(await page.locator('.draft-btn').count(),0);
+      await page.goto(origin+'/#/company');
+      await page.waitForURL(origin+'/#/');
+      return;
+    }
+    assert.deepEqual(links.slice(links.indexOf('#/'),links.indexOf('#/')+3),['#/','#/company','#/chat']);
+    await page.locator('.draft-btn').click();
+    await page.locator('.create-card textarea').waitFor();
+    assert.equal(await page.locator('.create-card textarea').inputValue(),message);
+    assert.equal(await page.locator('.create-card input').inputValue(),'사진 서비스 수요 조사');
+    assert.equal(data.tasks.length,0);
+    assert.equal(page.url(),origin+'/#/company');
     const click=name=>page.getByRole('button',{name,exact:true}).click();
-    await page.locator('.create-card summary').click();
+    page.once('dialog',dialog=>dialog.accept());
+    await click('수익형 서비스 기획 예시 불러오기');
+    assert.ok((await page.locator('.create-card textarea').inputValue()).includes('손익분기점'));
     await page.locator('.create-card input').fill('모바일 업무 화면 개선');
     await page.locator('.create-card textarea').fill('업무 화면을 개발하고 검토해주세요.');
     await click('업무 등록');
