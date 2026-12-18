@@ -52,6 +52,9 @@ async function run() {
       try {
         const client = await createPage(), reviewer = await createPage(), admin = await createPage();
         await overflow(client, "landing");
+        await client.locator("#board-state").filter({hasText:"로그인하면"}).waitFor();
+        assert.equal(await client.locator("#notice.error").isVisible(),false);
+        if(process.env.REVIEW_CAPTURE)await client.screenshot({ path: `${process.env.REVIEW_CAPTURE}-home-${width}.png`, fullPage: true });
         await signup(client, "client"); await signup(reviewer, "reviewer");
         await admin.getByRole("button", { name: "로그인 · 가입", exact: true }).click();
         await admin.locator("#login-form [name=email]").fill("browser-admin@example.test");
@@ -87,7 +90,7 @@ async function run() {
         await admin.locator("#admin-refresh").click();
         await admin.locator("#admin-revenue").filter({ hasText: "0원" }).waitFor();
         await overflow(admin, "admin");
-        if(process.env.REVIEW_CAPTURE)await client.screenshot({ path: `${process.env.REVIEW_CAPTURE}-${width}.png`, fullPage: true });
+        if(process.env.REVIEW_CAPTURE)await client.screenshot({ path: `${process.env.REVIEW_CAPTURE}-${width}.png` });
         assert.deepEqual(errors, []);
         console.log(`PASS ${width}px: signup, free request, reviewer assignment, matching, review, completion, zero revenue, no overflow`);
       } finally { for(const context of contexts)await context.close(); }

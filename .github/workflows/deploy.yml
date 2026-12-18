@@ -3,6 +3,9 @@ name: Frontend CI/CD
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - "services/review/**"
+      - ".github/workflows/review-market.yml"
 
 jobs:
   build-and-deploy:

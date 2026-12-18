@@ -113,6 +113,8 @@ a {
   margin: 0 0 12px;
 }
 h1 {
+  word-break: keep-all;
+  text-wrap: balance;
   font-size: clamp(32px, 4vw, 50px);
   letter-spacing: -2px;
   line-height: 1.25;
@@ -466,7 +468,11 @@ dialog::backdrop {
     padding: 30px 0 36px;
   }
   h1 {
-    font-size: 35px;
+    font-size: clamp(25px, 8vw, 35px);
+  }
+  .hero p {
+    word-break: keep-all;
+    text-wrap: pretty;
   }
   .hero > div > p:not(.eyebrow) {
     font-size: 14px;

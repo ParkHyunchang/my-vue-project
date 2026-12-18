@@ -78,11 +78,10 @@ jobs:
             echo "$GHCR_PAT" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
             docker pull "$REVIEW_IMAGE"
             # Do not replace an active service or a partially reconciled release.
-            if [ -f compose.yaml ]; then
-              existing=$(docker-compose -p review-market -f compose.yaml ps -q market)
-              test -n "$existing"
+            existing=$(docker ps -aq --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=market)
+            test -z "$(docker ps -aq --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=worker)"
+            if [ -n "$existing" ]; then
               docker exec "$existing" node -e "const fs=require('fs'); if(fs.existsSync('/gate/active') && fs.readFileSync('/gate/active','utf8').trim())process.exit(1)"
-              test -z "$(docker-compose -p review-market -f compose.yaml --profile release ps -q worker)"
               cp compose.yaml previous.yaml
               cp .env previous.env
             fi

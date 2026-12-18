@@ -1,4 +1,4 @@
-name: review-market
+version: "2.4"
 x-common: &common
   image: ${REVIEW_IMAGE:?set immutable image}
   restart: unless-stopped

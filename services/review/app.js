@@ -110,6 +110,7 @@ function clearPrivateViews() {
   $("#new-request").hidden = true;
 }
 function renderAccount() {
+  $("#search").disabled = $("#scope").disabled = $("#refresh").disabled = !state.user;
   const container = $("#account");
   container.replaceChildren();
   $("#admin").hidden = state.user?.role !== "ADMIN";
@@ -167,6 +168,12 @@ async function session() {
 }
 async function loadRequests() {
   const version = ++state.listVersion;
+  if (!state.user) {
+    state.requests = [];
+    $("#request-list").replaceChildren();
+    $("#board-state").textContent = "로그인하면 등록된 리뷰 의뢰를 볼 수 있습니다.";
+    return;
+  }
   $("#board-state").textContent = "의뢰를 불러오고 있습니다.";
   try {
     const data = await api("/requests");
