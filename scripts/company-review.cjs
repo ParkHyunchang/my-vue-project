@@ -1,0 +1,99 @@
+/* eslint-disable no-console */
+const { chromium } = require('playwright');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const { fixture } = require('./menus-review.cjs');
+const origin='http://127.0.0.1:13100';
+async function review(browser,width,role) {
+  const page=await browser.newPage({ viewport:{width,height:860}, serviceWorkers:'block' });
+  page.setDefaultTimeout(12000);
+  const errors=[], actions=[], data={tasks:[],used:0,limit:20};
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*', async route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.origin!==origin)return route.abort();
+    if(!url.pathname.startsWith('/api/'))return req.method()==='GET'?route.continue():route.abort();
+    if(!url.pathname.startsWith('/api/admin/company')){
+      const out=await fixture(url,req,{role});
+      return route.fulfill({status:out?.status||501,json:out?.data||{}});
+    }
+    assert.equal(role,'admin');
+    if(url.pathname.endsWith('/routines'))return route.fulfill({json:req.method()==='POST'?[{...req.postDataJSON(),id:2}]:[]});
+    if(req.method()==='POST'){
+      const body=req.postDataJSON();
+      if(url.pathname.endsWith('/tasks')){
+        data.tasks.unshift({...body,id:7,status:'ACTIVE',createdAt:new Date(),updatedAt:new Date(),version:0,history:[],steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:''}))});
+      } else {
+        const t=data.tasks[0];
+        assert.equal(t.version++,body.version);
+        actions.push(body.action);
+        if(body.action==='APPROVE')t.status='APPROVED';
+        else {
+          const step=t.steps.find(s=>!s.report);
+          step.report=body.text||'합성 검토 결과입니다.';
+          step.provider=body.text?'CODEX_USER_SUBMITTED':'SYNTHETIC';
+          if(!body.text)data.used++;
+          if(t.steps.every(s=>s.report))t.status='REVIEW';
+        }
+      }
+    }
+    return route.fulfill({json:data});
+  });
+  try {
+    await page.goto(origin+'/#/company',{waitUntil:'networkidle',timeout:45000});
+    if(role!=='admin'){assert.ok(!page.url().endsWith('/company'));return;}
+    const click=name=>page.getByRole('button',{name,exact:true}).click();
+    await page.locator('.create-card summary').click();
+    await page.locator('.create-card input').fill('모바일 업무 화면 개선');
+    await page.locator('.create-card textarea').fill('업무 화면을 개발하고 검토해주세요.');
+    await click('업무 등록');
+    await page.locator('.check input').first().check();
+    await click('개발 전까지 자동 진행');
+    await page.locator('.bridge summary').click();
+    const download=page.waitForEvent('download');
+    await click('작업 파일 받기');
+    const job=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
+    assert.equal(job.version,2);
+    assert.equal(JSON.parse(require('./company-codex.cjs').run([await (await download).path()])).mode,'dry-run');
+    const file=page.locator('.bridge input');
+    const upload=version=>file.setInputFiles({name:'report.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema:1,taskId:7,version,report:'모의 결과 확인'}))});
+    await upload(1);
+    await page.locator('.bridge [role=alert]').waitFor();
+    await upload(2);
+    await click('검토한 결과 전달');
+    await click('검토한 실제 개발 결과 등록');
+    await page.locator('.bridge').waitFor({state:'detached'});
+    await page.locator('.check input').first().check();
+    await click('개발 전까지 자동 진행');
+    await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor();
+    await page.locator('.check input').first().check();
+    await click('업무 승인');
+    await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor({state:'detached'});
+    assert.deepEqual(actions,['RUN','RUN','CODEX_RESULT','RUN','APPROVE']);
+    await page.getByText('승인 자료 활용',{exact:false}).first().click();
+    await page.locator('.doc summary').first().click();
+    const exported=page.waitForEvent('download');
+    await click('MCP 자료 받기');
+    const docs=require('./company-knowledge.cjs').load(await (await exported).path());
+    assert.equal(docs[0].id,7);
+    assert.ok(docs[0].report.includes('모의 결과 확인'));
+    await click('새 업무에 인용');
+    assert.ok((await page.locator('.create-card textarea').inputValue()).includes('모의 결과 확인'));
+    await page.locator('.resources summary').first().click();
+    await page.locator('.resources form input').first().fill('주간 검토');
+    await page.locator('.resources form textarea').fill('수익 모델 검토');
+    await page.locator('input[type=date]').fill('2099-02-01');
+    await click('정기 업무 등록');
+    await page.locator('.routine').waitFor();
+    if(process.env.COMPANY_CAPTURE) await page.screenshot({path:'.team47-'+width+'.png'});
+    assert.deepEqual(errors,[]);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+    console.log(width,role,actions.join(','));
+  } catch(e){console.error(page.url(),(await page.locator('body').innerText()).slice(-700),errors);throw e;}
+  finally {await page.close();}
+}
+(async()=>{
+  const browser=await chromium.launch({headless:true,...(fs.existsSync(chromium.executablePath())?{}:{channel:'msedge'})});
+  try{for(const w of [390,320,1280])await review(browser,w,'admin');await review(browser,390,'user');}
+  finally{await browser.close();}
+})().catch(e=>{console.error(e.message);process.exitCode=1;});

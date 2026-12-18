@@ -45,6 +45,12 @@ const router = createRouter({
             meta: { requiresAuth: true, menuPath: '/todos' }
         },
         {
+            path: '/company',
+            name: 'Company',
+            component: () => import('../pages/company.vue'),
+            meta: { requiresAuth: true, adminOnly: true }
+        },
+        {
             path: '/mypage',
             name: 'MyPage',
             component: () => import('../pages/mypage.vue'),
@@ -191,7 +197,8 @@ router.beforeEach((to, from, next) => {
     }
 
     // admin 라우트는 ADMIN 역할만 (고정 보안 정책)
-    const isAdminRoute = to.matched.some(record => record.path.startsWith('/admin'));
+    const isAdminRoute = to.matched.some(record => record.meta.adminOnly || record.path.startsWith('/admin'));
+    if (to.meta.adminOnly && !isAuthenticated) return next('/login');
     if (isAdminRoute && isAuthenticated) {
         const userRole = store.getters['auth/user']?.role;
         if (userRole !== 'ADMIN') {

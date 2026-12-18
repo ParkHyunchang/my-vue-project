@@ -135,6 +135,17 @@
             class="nav-item"
           >
             <router-link
+              to="/company"
+              @click="closeMenu"
+            >
+              AI 대표실
+            </router-link>
+          </li>
+          <li
+            v-if="isAdmin"
+            class="nav-item"
+          >
+            <router-link
               to="/admin"
               @click="closeMenu"
             >
