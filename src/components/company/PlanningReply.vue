@@ -32,7 +32,11 @@
         :open="!hasBriefing(report)"
       >
         <summary>{{ roleLabel(activeRole) }} 보고서 원문</summary>
-        <small class="hint">제공자 {{ completedSteps.find(step => step.role === activeRole)?.provider || "확인 필요" }}</small>
+        <small class="hint">제공자
+          {{
+            completedSteps.find((step) => step.role === activeRole)?.provider ||
+              "확인 필요"
+          }}</small>
         <div
           ref="reportElement"
           class="report"
@@ -59,7 +63,12 @@
     <fieldset :disabled="disabled">
       <legend>대표 결정 사항</legend>
       <p class="decision-question">
-        {{ decision.question || (options.length ? "어떤 방향으로 진행할까요?" : "이 보고서에는 결정할 사항이 명시되지 않았습니다.") }}
+        {{
+          decision.question ||
+            (options.length
+              ? "어떤 방향으로 진행할까요?"
+              : "이 보고서에는 결정할 사항이 명시되지 않았습니다.")
+        }}
       </p>
       <p class="hint">
         {{
@@ -86,7 +95,9 @@
             class="recommended-tag"
           >{{ roleLabel(activeRole) }}부 추천</span>
         </strong>
-        <span>{{ option.replace(optionPrefix, "").replace(recommended, "") }}</span>
+        <span>{{
+          option.replace(optionPrefix, "").replace(recommended, "")
+        }}</span>
       </span></label>
       <label class="choice"><input
         v-model="selected"
@@ -152,25 +163,86 @@
         {{ draftNotice }}
       </p>
       <p class="effects">
-        재검토하면 {{ roleLabel(activeRole) }}부부터, 방향을 확정하면 후속 단계부터 다시 진행합니다.
-        이전 결과는 보관되며 AI 실행은 별도입니다.
+        회신을 {{ roleLabel(activeRole) }}부에 보내고 해당 역할의 AI 작업을 한
+        번 다시 실행합니다. 새 결과는 이곳에서 확인할 수 있습니다. 이전 결과는
+        이력에 보관됩니다.
       </p>
-      <div class="actions">
+      <label class="reply-consent">
+        <input
+          v-model="replyConsent"
+          type="checkbox"
+          :disabled="disabled"
+        >
+        <span>회신·업무 지시·앞선 결과를 연결된 외부 AI 제공자에게 전달하고, AI를
+          한 번 실행하는 데 동의합니다.</span>
+      </label>
+      <p
+        v-if="!canRun"
+        class="hint"
+      >
+        현재 AI를 실행할 수 없습니다. 호출 한도와 업무 상태를 확인하거나
+        아래에서 회신만 저장하세요.
+      </p>
+      <p
+        v-if="
+          activeRole === 'DEVELOPMENT' ||
+            (choiceOnly && successor?.role === 'DEVELOPMENT')
+        "
+        class="hint"
+      >
+        개발 AI 실행은 분석 보고서를 만듭니다. 실제 파일 변경이나 코드 실행은
+        하지 않습니다.
+      </p>
+      <div class="actions reply-run-actions">
         <button
           type="button"
-          class="secondary"
-          :disabled="disabled || !valid"
-          @click="submit('REWORK')"
+          :disabled="disabled || !valid || !canRun || !replyConsent"
+          @click="submit('REWORK', true)"
         >
-          재검토 요청
-        </button><button
+          회신하고 다시 작업
+        </button>
+        <button
+          v-if="choiceOnly && successor"
           type="button"
-          :disabled="disabled || !valid || !direction"
-          @click="submit('DECIDE')"
+          class="secondary"
+          :disabled="disabled || !valid || !canRun || !replyConsent"
+          @click="submit('DECIDE', true)"
         >
-          선택한 방향으로 진행
+          회신하고 다음 단계 실행
         </button>
       </div>
+      <p
+        v-if="choiceOnly && successor"
+        class="hint"
+      >
+        다음 단계 실행은 {{ roleLabel(activeRole) }}부 결과를 유지하고 선택한
+        방향을 저장한 뒤, {{ roleLabel(successor.role) }}부 AI를 한 번
+        실행합니다.
+      </p>
+      <details class="save-only">
+        <summary>AI 실행 없이 회신만 저장</summary>
+        <p class="save-only-hint">
+          회신만 저장하려면 아래 버튼을 사용하세요. AI는 실행하지 않습니다. 재검토
+          요청은 현재 역할부터, 방향 선택은 후속 역할의 현재 결과만 초기화합니다.
+        </p>
+        <div class="actions">
+          <button
+            type="button"
+            class="secondary"
+            :disabled="disabled || !valid"
+            @click="submit('REWORK')"
+          >
+            재검토 요청
+          </button><button
+            type="button"
+            class="secondary"
+            :disabled="disabled || !valid || !direction"
+            @click="submit('DECIDE')"
+          >
+            선택한 방향 저장
+          </button>
+        </div>
+      </details>
     </fieldset>
   </section>
 </template>
@@ -184,9 +256,11 @@ import { hasBriefing } from "@/utils/companyInsights";
 const props = defineProps({
   task: { type: Object, required: true },
   disabled: Boolean,
+  canRun: Boolean,
   draftKey: { type: String, default: "" },
 });
 const emit = defineEmits(["reply", "dirty"]);
+const replyConsent = ref(false);
 const selected = ref(""),
   manual = ref(""),
   opinion = ref(""),
@@ -197,6 +271,17 @@ const completedSteps = computed(() =>
   (props.task.steps || []).filter((step) => step.report?.trim())
 );
 const activeRole = ref(completedSteps.value.at(-1)?.role || "PLANNING");
+watch(
+  () => [props.task.id, props.task.version, props.draftKey, activeRole.value],
+  () => {
+    replyConsent.value = false;
+  }
+);
+const successor = computed(() => {
+  const steps = props.task.steps || [];
+  const index = steps.findIndex((step) => step.role === activeRole.value);
+  return index >= 0 ? steps[index + 1] : null;
+});
 const drafts = ref({});
 const draftNotice = ref("");
 let restoring = false;
@@ -287,7 +372,11 @@ const report = computed(
       ?.report || ""
 );
 function selectRole(role) {
-  if (props.disabled || !completedSteps.value.some(step => step.role === role)) return;
+  if (
+    props.disabled ||
+    !completedSteps.value.some((step) => step.role === role)
+  )
+    return;
   saveDraft();
   activeRole.value = role;
   restoreRole();
@@ -307,14 +396,24 @@ const opinionInput = ref(null);
 function requestAlternative() {
   if (props.disabled) return;
   const focus = {
-    PLANNING: "각 대안의 대상, 비용, 기대 효과와 위험을 비교하고 가장 적합한 안을 추천해 주세요.",
-    DESIGN: "화면별 배치와 실제 사용 흐름을 PC와 모바일로 나누고 차이를 설명해 주세요.",
-    DEVELOPMENT: "구현 방법별 작업 범위, 의존성, 위험과 검증 방법을 비교해 주세요.",
-    VERIFICATION: "발견한 문제와 근거, 미확인 항목, 수정 우선순위와 승인 가능 여부를 구분해 주세요.",
+    PLANNING:
+      "각 대안의 대상, 비용, 기대 효과와 위험을 비교하고 가장 적합한 안을 추천해 주세요.",
+    DESIGN:
+      "화면별 배치와 실제 사용 흐름을 PC와 모바일로 나누고 차이를 설명해 주세요.",
+    DEVELOPMENT:
+      "구현 방법별 작업 범위, 의존성, 위험과 검증 방법을 비교해 주세요.",
+    VERIFICATION:
+      "발견한 문제와 근거, 미확인 항목, 수정 우선순위와 승인 가능 여부를 구분해 주세요.",
   }[activeRole.value];
-  const text = "기존 지시를 바탕으로 실제 결과와 새로운 대안을 제시해 주세요. " + focus +
+  const text =
+    "기존 지시를 바탕으로 실제 결과와 새로운 대안을 제시해 주세요. " +
+    focus +
     " 제가 결정할 질문과 구체적인 선택지, 추천 이유를 명시해 주세요.";
-  if (selected.value && !window.confirm("선택해 둔 방향을 해제하고 재검토 의견을 작성할까요?")) return;
+  if (
+    selected.value &&
+    !window.confirm("선택해 둔 방향을 해제하고 재검토 의견을 작성할까요?")
+  )
+    return;
   if (!opinion.value.includes(text)) {
     const combined = [opinion.value, text].filter(Boolean).join("\n");
     if (combined.length + quote.value.length + 20 > 3000) {
@@ -325,7 +424,8 @@ function requestAlternative() {
   }
   selected.value = "";
   manual.value = "";
-  message.value = "의견을 확인한 뒤 재검토 요청을 눌러주세요. 아직 전송하지 않았습니다.";
+  message.value =
+    "의견을 확인한 뒤 회신하고 다시 작업을 눌러주세요. 아직 전송하지 않았습니다.";
   opinionInput.value?.focus();
 }
 const direction = computed(() =>
@@ -345,6 +445,13 @@ const payload = computed(() =>
     .join("\n\n")
 );
 const valid = computed(() => !!payload.value && payload.value.length <= 3000);
+const choiceOnly = computed(
+  () =>
+    !!direction.value &&
+    selected.value !== "manual" &&
+    !opinion.value.trim() &&
+    !quote.value.trim()
+);
 watch(
   () =>
     !!(selected.value || manual.value || opinion.value || quote.value) ||
@@ -374,11 +481,15 @@ function captureQuote() {
   quote.value = text;
   message.value = "선택한 원문을 인용에 담았습니다. 전송 전에 확인해 주세요.";
 }
-function submit(action) {
+function submit(action, runAfter = false) {
   if (
     props.disabled ||
     !report.value.trim() ||
     !valid.value ||
+    (runAfter && (!props.canRun || !replyConsent.value)) ||
+    (runAfter &&
+      action === "DECIDE" &&
+      (!choiceOnly.value || !successor.value)) ||
     (action === "DECIDE" && !direction.value)
   )
     return;
@@ -389,10 +500,15 @@ function submit(action) {
     roleIndex >= 0 &&
     props.task.steps.slice(roleIndex + 1).some((step) => step.report?.trim());
   if (
-    Object.entries(drafts.value).some(([role, draft]) =>
-      role !== activeRole.value && Object.values(draft).some(Boolean)
-    ) && !window.confirm("이번 회신을 보내면 다른 역할에 작성한 미전송 초안도 지워집니다. 계속할까요?")
-  ) return;
+    Object.entries(drafts.value).some(
+      ([role, draft]) =>
+        role !== activeRole.value && Object.values(draft).some(Boolean)
+    ) &&
+    !window.confirm(
+      "이번 회신을 보내면 다른 역할에 작성한 미전송 초안도 지워집니다. 계속할까요?"
+    )
+  )
+    return;
   if (
     hasLater &&
     !window.confirm(
@@ -402,7 +518,7 @@ function submit(action) {
     )
   )
     return;
-  emit("reply", action, payload.value, activeRole.value);
+  emit("reply", action, payload.value, activeRole.value, runAfter);
 }
 </script>
 <style scoped>
@@ -410,6 +526,11 @@ function submit(action) {
   margin: 20px 0;
   padding: 0;
   color: var(--text-primary);
+}
+.save-only {
+  margin-top: 16px;
+  border-top: 1px solid var(--card-border);
+  font-size: 14px;
 }
 .report-heading {
   display: flex;
@@ -426,8 +547,12 @@ function submit(action) {
   margin: 0;
   color: var(--text-secondary);
 }
-.report-heading select { width: auto; }
-.reading { min-width: 0; }
+.report-heading select {
+  width: auto;
+}
+.reading {
+  min-width: 0;
+}
 h3 {
   font-size: 20px;
   margin: 0;
@@ -494,7 +619,10 @@ legend {
   margin-left: 6px;
   font-size: 12px;
 }
-button.retry { width: 100%; color: var(--accent); }
+button.retry {
+  width: 100%;
+  color: var(--accent);
+}
 .choice {
   position: relative;
   display: block;
@@ -559,7 +687,7 @@ button.retry { width: 100%; color: var(--accent); }
 }
 select,
 textarea,
-input:not([type="radio"]) {
+input:not([type="radio"]):not([type="checkbox"]) {
   width: 100%;
   min-width: 0;
   min-height: 44px;
@@ -598,20 +726,51 @@ blockquote {
   margin: 16px 0;
   padding-top: 10px;
 }
+.reply-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.7;
+  cursor: pointer;
+}
+.reply-consent input {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.reply-run-actions {
+  margin: 12px 0;
+}
+.save-only-hint {
+  margin-top: 20px;
+  border-top: 1px solid var(--card-border);
+  padding-top: 14px;
+}
 .actions {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
 }
-.actions button { flex: 1 1 auto; }
+.actions button {
+  flex: 1 1 auto;
+}
 @container report-area (min-width: 850px) {
   .planning-reply {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(330px, 35%);
     column-gap: 24px;
   }
-  .report-heading { grid-column: 1 / -1; }
-  fieldset { margin-top: 0; }
+  .report-heading {
+    grid-column: 1 / -1;
+  }
+  fieldset {
+    margin-top: 0;
+  }
 }
 button {
   min-height: 44px;
@@ -639,12 +798,26 @@ textarea:focus-visible {
   outline-offset: 3px;
 }
 @media (max-width: 800px) {
-  .report-heading h3 { font-size: 17px; }
-  .report-heading .field { font-size: 12px; gap: 4px; }
-  .report-heading select { padding: 8px; }
-  fieldset { padding: 10px 12px 14px; }
-  .decision-question { font-size: 16px; }
-  textarea, .field input { font-size: 16px; }
+  .report-heading h3 {
+    font-size: 17px;
+  }
+  .report-heading .field {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .report-heading select {
+    padding: 8px;
+  }
+  fieldset {
+    padding: 10px 12px 14px;
+  }
+  .decision-question {
+    font-size: 16px;
+  }
+  textarea,
+  .field input {
+    font-size: 16px;
+  }
   .actions {
     flex-direction: column;
   }

@@ -114,6 +114,13 @@
       :tasks="tasks"
       @draft="useDraft"
     />
+    <CompanyMaintenance
+      v-show="!mobileDetail"
+      ref="maintenance"
+      :disabled="busy || loading || autoRunning || !canAct"
+      @open="openMaintenanceTask"
+      @draft="useDraft"
+    />
     <button
       v-show="!mobileDetail"
       class="attention-filter secondary"
@@ -261,6 +268,30 @@
               등록 {{ time(selected.createdAt) }} · 최근 갱신 {{ time(selected.updatedAt) }}
             </p>
           </details>
+          <section
+            v-if="progress && progress.id === selected.id && progress.version === selected.version"
+            class="reply-progress"
+            role="status"
+            aria-live="polite"
+          >
+            <strong>{{ progress.title }}</strong>
+            <p>{{ progress.message }}</p>
+            <ul v-if="progress.items?.length">
+              <li
+                v-for="(item, i) in progress.items"
+                :key="i"
+              >
+                {{ item }}
+              </li>
+            </ul>
+            <button
+              v-if="progress.done"
+              class="secondary"
+              @click="showReport(progress.role)"
+            >
+              {{ roleLabel(progress.role) }} 결과 보기
+            </button>
+          </section>
           <p
             v-if="selected.feedback && !selected.revisionBrief?.includes(selected.feedback)"
             class="feedback"
@@ -298,11 +329,12 @@
           </div>
           <PlanningReply
             ref="replyPanel"
-            v-if="['ACTIVE', 'REVIEW'].includes(selected.status) && completed(selected) > 0 && !autoRunning"
+            v-if="['ACTIVE', 'REVIEW'].includes(selected.status) && completed(selected) > 0 && (!autoRunning || replying)"
             :key="selected.id + ':' + selected.version"
             :task="selected"
             :draft-key="draftKey"
-            :disabled="busy || !canAct"
+            :can-run="canRun"
+            :disabled="busy || autoRunning || !canAct"
             @reply="reply"
             @dirty="replyDirty = $event"
           />
@@ -442,6 +474,28 @@
             v-if="!['ACTIVE', 'REVIEW'].includes(selected.status)"
             class="meeting"
           >
+            <div
+              v-if="selected.status === 'APPROVED'"
+              class="maintenance-link"
+            >
+              <strong>승인 후 유지보수</strong>
+              <p>검증 기록과 개발 결과 등록 여부를 매시간 점검합니다. 승인한 결과를 유지하면서 수정할 내용을 새 업무로 보낼 수 있습니다.</p>
+              <p
+                v-if="maintenance?.countFor(selected.id)"
+                role="status"
+              >
+                이 업무에 확인할 항목이 {{ maintenance.countFor(selected.id) }}건 있습니다.
+              </p>
+              <button
+                class="secondary"
+                @click="showMaintenance"
+              >
+                유지보수팀 점검 보기
+              </button>
+              <button @click="followUp(selected)">
+                수정 요청 작성
+              </button>
+            </div>
             <h3>팀 회의 · 역할별 결과</h3>
             <p>
               아래 내용은 각 역할의 실제 반환 결과입니다. 아직 실행하지 않은
@@ -593,10 +647,11 @@ import { revenueDraft, takeDraft } from "@/utils/companyDraft";
 import { getCompany, createTask, actOnTask } from "@/api/companyApi";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
+import CompanyMaintenance from "@/components/company/CompanyMaintenance.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
 import ReportInsights from "@/components/company/ReportInsights.vue";
-import { hasBriefing } from "@/utils/companyInsights";
+import { hasBriefing, reportSummary } from "@/utils/companyInsights";
 import { attentionReason, activityLog } from "@/utils/companyActivity";
 import { apiErrorMessage } from "@/utils/apiError";
 const roles = [
@@ -644,6 +699,49 @@ const error = computed(() =>
 const canAct = computed(
   () => loaded.value && !loading.value && !readError.value
 );
+const canRun = computed(() => canAct.value && used.value !== null &&
+  limit.value !== null && used.value < limit.value);
+const progress = ref(null);
+const maintenance = ref(null);
+const replying = ref(false);
+let followUpDraft = null;
+function followUp(task) {
+  const reports = task.steps
+    .filter(step => step.report?.trim())
+    .map(step => roleLabel(step.role) + " 보고서 발췌\n" + step.report.slice(0, 1200));
+  const draft = {
+    title: ("[유지보수] " + task.title).slice(0, 200),
+    brief: ["승인 업무 #" + task.id + " · " + task.title,
+      "수정 요청 및 확인 기준\n",
+      "기존 자료는 참고용입니다. 변경할 부분과 검증 결과를 구분해 보고하세요.",
+      ...reports].join("\n\n"),
+  };
+  if (mobileDetail.value) {
+    followUpDraft = draft;
+    backToList();
+  } else useDraft(draft);
+}
+let returningToMaintenance = false;
+function showMaintenance() {
+  if (mobileDetail.value) {
+    returningToMaintenance = true;
+    backToList();
+  } else maintenance.value?.reveal();
+}
+async function openMaintenanceTask(id) {
+  if (!canLeaveDetail()) return;
+  await load();
+  if (disposed || !canAct.value) return;
+  const target = tasks.value.find(t => t.id === id);
+  if (!target) {
+    actionError.value = "연결된 업무를 찾지 못했습니다. 현황을 새로고침하세요.";
+    return;
+  }
+  changeView("tasks");
+  await select(target.id);
+  await nextTick();
+  if (!mobile.value) detail.value?.scrollIntoView({block: "start"});
+}
 const route = useRoute();
 const router = useRouter();
 const mobileQuery = window.matchMedia("(max-width: 800px)");
@@ -701,6 +799,17 @@ watch(() => route.query.task, async (id) => {
     window.scrollTo(0, 0);
     detail.value?.focus({ preventScroll: true });
   } else {
+    if (followUpDraft) {
+      const draft = followUpDraft;
+      followUpDraft = null;
+      await useDraft(draft);
+      return;
+    }
+    if (returningToMaintenance) {
+      returningToMaintenance = false;
+      maintenance.value?.reveal();
+      return;
+    }
     returnButton?.focus({ preventScroll: true });
     window.scrollTo(0, listPosition);
   }
@@ -904,8 +1013,50 @@ function confirmDiscard(action) {
     (codeResult.value && action !== "CODEX_RESULT");
   return !pending || window.confirm("저장하지 않은 회신이나 입력 내용을 버리고 진행할까요?");
 }
-function reply(action, text, role) {
-  return act(action, text, false, role);
+async function reply(action, text, role, runAfter = false) {
+  if (!runAfter) return act(action, text, false, role);
+  const task = selected.value;
+  if (!task || autoRunning.value || busy.value || !canRun.value) return;
+  const index = task.steps.findIndex(s => s.role === role && s.report?.trim());
+  if (index < 0 || !["REWORK", "DECIDE"].includes(action)) return;
+  const target = task.steps[index + (action === "DECIDE" ? 1 : 0)]?.role;
+  if (!target || !confirmDiscard(action)) return;
+  const label = roleLabel(target);
+  const update = (title, message, done = false) => {
+    if (disposed || selected.value?.id !== task.id) return;
+    progress.value = {
+      id: task.id, version: selected.value.version, role: target, title, message, done,
+      items: done ? reportSummary(reportFor(selected.value, target)).items : [],
+    };
+    nextTick(() => jump(".reply-progress"));
+  };
+  replying.value = true;
+  autoRunning.value = true;
+  autoStop.value = false;
+  try {
+    update("회신 전송 중", roleLabel(role) + "에 보낼 내용을 저장하고 있습니다.");
+    const saved = await act(action, text, true, role);
+    if (!saved || autoStop.value || !canRun.value || nextRole(selected.value) !== target) {
+      update("자동 실행 중단", saved
+        ? "회신을 저장했습니다. 실행 한도와 현재 단계를 확인하고 직접 실행하세요."
+        : "회신 처리 결과를 확인할 수 없어 AI를 호출하지 않았습니다. 최신 업무와 활동 이력을 확인하세요.");
+      return;
+    }
+    update("회신 전달 완료 · " + label + " 작업 중", "결과가 도착하면 여기에 표시합니다. 이 화면에서 기다려 주세요.");
+    const finished = await act("RUN", undefined, true);
+    if (!finished) {
+      update(label + " 결과 확인 필요", "회신은 저장됐습니다. " + (actionError.value || "활동 이력과 최신 보고서를 확인한 후 필요하면 해당 역할만 다시 실행하세요."));
+      return;
+    }
+    const next = nextRole(selected.value);
+    update(label + " 작업 완료", next
+      ? "회신을 반영한 보고서가 도착했습니다. 다음 차례는 " + roleLabel(next) + "입니다."
+      : "최종 보고서가 도착했습니다. 검토 후 승인해 주세요.", true);
+  } finally {
+    replying.value = false;
+    autoRunning.value = false;
+    notice.value = "";
+  }
 }
 async function act(action, text, automatic = false, role) {
   if (
@@ -937,12 +1088,9 @@ async function act(action, text, automatic = false, role) {
     if (disposed) return false;
     const updated = response?.tasks?.find((item) => item.id === task.id);
     resultVersion = updated?.version;
-    if (
-      action === "RUN" &&
-      (!updated ||
-        !reportFor(updated, expected)?.trim() ||
-        updated.version <= before)
-    ) {
+    if (!updated || !Number.isFinite(updated.version) || updated.version <= before) {
+      actionError.value = "변경된 업무 버전을 확인하지 못했습니다.";
+    } else if (action === "RUN" && !reportFor(updated, expected)?.trim()) {
       actionError.value =
         updated?.feedback ||
         "역할 결과가 생성되지 않았습니다. 현황을 확인한 뒤 다시 시도하세요.";
@@ -977,6 +1125,7 @@ async function act(action, text, automatic = false, role) {
     if (!disposed) busy.value = false;
   }
   if (!disposed) await load();
+  if (!disposed && success && action === "APPROVE") maintenance.value?.refresh();
   if (!disposed && success && mobileDetail.value && !automatic) {
     await nextTick();
     window.scrollTo(0, 0);
@@ -1358,6 +1507,19 @@ textarea {
   border-radius: var(--radius-control);
   margin: 18px 0;
 }
+.reply-progress, .maintenance-link {
+  border: 1px solid var(--card-border);
+  background: var(--surface-2);
+  border-radius: var(--radius-control);
+  padding: 16px;
+  margin: 14px 0;
+  line-height: 1.65;
+  scroll-margin-top: 142px;
+}
+.reply-progress strong { color: var(--accent); }
+.reply-progress ul { padding-left: 18px; font-size: 14px; }
+.reply-progress button, .maintenance-link button { margin-top: 10px; }
+.maintenance-link button { margin-right: 8px; }
 .auto-actions {
   display: flex;
   gap: 8px;

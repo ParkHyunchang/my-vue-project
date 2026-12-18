@@ -12,7 +12,8 @@ async function review(browser,width,role) {
   const page=await browser.newPage({ viewport:{width,height:860}, hasTouch:width<600, serviceWorkers:'block' });
   page.setDefaultTimeout(12000);
   const errors=[], actions=[], data={tasks:[],used:0,limit:20};
-  let failNextRun=false;
+  const maintenance={tasks:[]},maintenanceActions=[],actionAttempts=[];
+  let failNextRun=false,failNextRework=0;
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*', async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -23,6 +24,27 @@ async function review(browser,width,role) {
       return route.fulfill({status:out?.status||501,json:out?.data||{}});
     }
     assert.equal(role,'admin');
+    if(url.pathname.endsWith('/incidents'))return route.fulfill({json:[{id:'sample',method:'GET',route:'/api/preview/{id}',status:500,count:2,lastSeenAt:new Date()}]});
+    if(url.pathname.endsWith('/incidents/sample/dismiss'))return route.fulfill({json:[]});
+    if(url.pathname.includes('/maintenance')){
+      const match=url.pathname.match(/\/maintenance\/tasks\/(\d+)\/issues\/([^/]+)\/actions$/);
+      if(match){
+        const body=req.postDataJSON(),task=maintenance.tasks.find(t=>t.taskId===Number(match[1]));
+        const issue=task?.issues.find(i=>String(i.id)===match[2]);
+        assert.ok(issue);assert.equal(body.version,task.version);
+        maintenanceActions.push(body.action);task.version++;
+        if(body.action==='CREATE_FIX'){
+          assert.equal(issue.fixTaskId,null);
+          const id=200;
+          data.tasks.unshift({id,title:'유지보수 수정: '+issue.title,brief:issue.detail,status:'ACTIVE',version:0,createdAt:new Date(),updatedAt:new Date(),history:[],activities:[],steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:''}))});
+          issue.fixTaskId=id;
+        }else{
+          assert.equal(body.action,'RESOLVE');assert.ok(body.text?.trim());
+          issue.status='RESOLVED';issue.resolution=body.text;issue.resolvedAt=new Date();
+        }
+      }
+      return route.fulfill({json:maintenance});
+    }
     if(url.pathname.endsWith('/routines'))return route.fulfill({json:req.method()==='POST'?[{...req.postDataJSON(),id:2}]:[]});
     if(req.method()==='POST'){
       const body=req.postDataJSON();
@@ -32,6 +54,11 @@ async function review(browser,width,role) {
         const taskId=Number(url.pathname.match(/\/tasks\/(\d+)/)?.[1]);
         const t=data.tasks.find(task=>task.id===taskId);
         assert.ok(t,'action must target an existing task');
+        actionAttempts.push(body.action);
+        if(body.action==='REWORK' && failNextRework){
+          const status=failNextRework;failNextRework=0;
+          return route.fulfill({status,json:{message:status===409?'합성 버전 충돌: 최신 업무를 확인하세요.':'합성 회신 저장 실패'}});
+        }
         assert.equal(t.version++,body.version);
         actions.push(body.action);
         const activityRole=body.role||(['RUN','CODEX_RESULT'].includes(body.action)?t.steps.find(s=>!s.report)?.role:null);
@@ -94,7 +121,7 @@ async function review(browser,width,role) {
       await page.locator('.task-detail').waitFor();
       assert.equal(await page.locator('.task-list').isVisible(),!mobile);
       if(mobile){
-        for(const selector of ['.create-card','.resources','.view-tabs'])assert.equal(await page.locator(selector).isVisible(),false);
+        for(const selector of ['.create-card','.resources','.view-tabs','.maintenance'])assert.equal(await page.locator(selector).isVisible(),false);
         assert.match(page.url(),/[?&]task=\d+/);
       } else {
         const list=await page.locator('.task-list').boundingBox(),detail=await page.locator('.task-detail').boundingBox();
@@ -145,6 +172,7 @@ async function review(browser,width,role) {
     await page.locator('.task-row').filter({hasText:'모바일 업무 화면 개선'}).click();
     await detailVisible();
     assert.equal(await planning.locator('textarea').inputValue(),'비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
+    await planning.locator('.save-only summary').click();
     await planning.getByRole('button',{name:'재검토 요청',exact:true}).click();
     await page.getByRole('button',{name:'기획부 AI 실행',exact:true}).waitFor();
     assert.deepEqual(actions,['RUN','REWORK']);
@@ -183,7 +211,8 @@ async function review(browser,width,role) {
     assert.ok(await planning.getByRole('radio',{name:/선택안 1/}).isChecked());
     assert.equal(await planning.locator('input[type=radio]:checked').count(),1);
     if(process.env.CHOICE_CAPTURE) await planning.locator('fieldset').screenshot({path:'.team50-'+width+'.png'});
-    await planning.getByRole('button',{name:'선택한 방향으로 진행',exact:true}).click();
+    await planning.locator('.save-only summary').click();
+    await planning.getByRole('button',{name:'선택한 방향 저장',exact:true}).click();
     await page.getByRole('button',{name:'디자인부 AI 실행',exact:true}).waitFor();
     assert.deepEqual(actions,['RUN','REWORK','RUN','DECIDE']);
     assert.ok(data.tasks[0].steps[0].report);
@@ -324,6 +353,67 @@ async function review(browser,width,role) {
     assert.equal(await page.locator('.role-feedback .original').evaluate(node=>node.open),true);
     assert.ok((await page.locator('.role-feedback .original').innerText()).includes('대상 사용자 확인'));
     assert.equal(await page.locator('.role-feedback .choice').filter({hasText:/선택안 \d/}).count(),0);
+    // Reply-and-run must never execute after a rejected save, and rapid clicks
+    // must produce one save followed by exactly one role run.
+    const replyPanel=page.locator('.role-feedback');
+    for(const status of [500,409]){
+      await replyPanel.locator('textarea').fill('실패 시 실행하지 않는 회신 '+status);
+      await replyPanel.locator('.reply-consent input').check();
+      failNextRework=status;
+      const before=actionAttempts.length;
+      const rejected=page.waitForResponse(r=>r.url().includes('/tasks/100/actions') && r.status()===status);
+      await replyPanel.getByRole('button',{name:'회신하고 다시 작업',exact:true}).click();
+      await rejected;
+      await page.locator('.reply-progress').filter({hasText:/중단|실패|확인/}).waitFor();
+      assert.deepEqual(actionAttempts.slice(before),['REWORK']);
+      assert.equal(data.tasks.find(t=>t.id===100).version,0);
+    }
+    await replyPanel.locator('textarea').fill('체크리스트를 실제 결과와 근거로 다시 작성해 주세요.');
+    await replyPanel.locator('.reply-consent input').check();
+    const replyStart=actionAttempts.length;
+    await replyPanel.getByRole('button',{name:'회신하고 다시 작업',exact:true}).evaluate(button=>{button.click();button.click();});
+    await page.locator('.reply-progress').filter({hasText:'작업 완료'}).waitFor();
+    assert.deepEqual(actionAttempts.slice(replyStart),['REWORK','RUN']);
+    assert.ok(data.tasks.find(t=>t.id===100).steps[0].report.includes('## 업무 결과'));
+    assert.equal(data.tasks.find(t=>t.id===100).history.length,1);
+    await detailVisible();
+    if(process.env.REVIEW_CAPTURE && width===390)await page.locator('.reply-progress').screenshot({path:process.env.REVIEW_CAPTURE+'-progress.png',style:'.detail-nav,.step-bar{visibility:hidden}'});
+    const nextStart=actionAttempts.length;
+    await replyPanel.getByRole('radio').first().check();
+    await replyPanel.locator('.reply-consent input').check();
+    await replyPanel.getByRole('button',{name:'회신하고 다음 단계 실행',exact:true}).click();
+    await page.locator('.reply-progress').filter({hasText:'디자인부 작업 완료'}).waitFor();
+    assert.deepEqual(actionAttempts.slice(nextStart),['DECIDE','RUN']);
+    assert.ok(data.tasks.find(t=>t.id===100).steps[1].report.includes('## 업무 결과'));
+    // Maintenance is an explicit, mocked review of approved work, not a
+    // production health probe. Follow-up work and resolution remain separate.
+    const approved=data.tasks.find(t=>t.status==='APPROVED');
+    maintenance.tasks=[{taskId:approved.id,title:approved.title,version:approved.version,lastCheckedAt:new Date(),issues:[{id:'missing-evidence',code:'VERIFICATION_EVIDENCE_MISSING',title:'검증 근거 재확인',detail:'합성 점검: 검증 근거를 보완해야 합니다.',status:'OPEN',detectedAt:new Date(),resolvedAt:null,resolution:null,fixTaskId:null}]}];
+    await backToList();
+    const maintenancePanel=page.locator('.maintenance');
+    if(!await maintenancePanel.evaluate(node=>node.open))await maintenancePanel.locator('summary').click();
+    await maintenancePanel.getByRole('button',{name:'지금 점검',exact:true}).click();
+    const issue=maintenancePanel.locator('.maintenance-issue').filter({hasText:'검증 근거 재확인'});
+    await issue.waitFor();
+    if(process.env.REVIEW_CAPTURE && width===390)await issue.screenshot({path:process.env.REVIEW_CAPTURE+'-issue.png',style:'.detail-nav,.step-bar{visibility:hidden}'});
+    assert.ok(await issue.getByRole('button',{name:'해결 처리',exact:true}).isDisabled());
+    await issue.getByRole('button',{name:'수정 업무 만들기',exact:true}).click();
+    await page.locator('.task-detail').filter({hasText:'유지보수 수정: 검증 근거 재확인'}).waitFor();
+    await detailVisible();
+    assert.deepEqual(maintenanceActions,['CREATE_FIX']);
+    assert.equal(maintenance.tasks[0].issues[0].status,'OPEN');
+    await backToList();
+    if(!await maintenancePanel.evaluate(node=>node.open))await maintenancePanel.locator('summary').click();
+    await issue.locator('textarea').fill('합성 수정 업무와 검증 근거를 확인했습니다.');
+    const resolved=page.waitForResponse(r=>r.url().includes('/maintenance/tasks/') && r.request().postDataJSON()?.action==='RESOLVE');
+    await issue.getByRole('button',{name:'해결 처리',exact:true}).click();
+    await resolved;
+    assert.deepEqual(maintenanceActions,['CREATE_FIX','RESOLVE']);
+    assert.equal(maintenance.tasks[0].issues[0].status,'RESOLVED');
+    await maintenancePanel.getByRole('button',{name:'오류 수정 지시 작성'}).click();
+    assert.ok((await page.locator('.create-card textarea').inputValue()).includes('/api/preview/{id} HTTP 500'));
+    await maintenancePanel.getByRole('button',{name:'알림 닫기'}).click();
+    await maintenancePanel.getByRole('button',{name:'알림 닫기'}).waitFor({state:'detached'});
     if(process.env.COMPANY_CAPTURE) await page.screenshot({path:'.team47-'+width+'.png'});
     assert.deepEqual(errors,[]);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
