@@ -3,6 +3,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createReviewServer } = require("./server.cjs");
 const origin = "https://review.example";
+test("NAS administrator bootstraps from salted hash only", async (t) => {
+  const { scryptSync, randomBytes } = require("node:crypto");
+  const salt = randomBytes(16).toString("hex");
+  const password = randomBytes(24).toString("hex");
+  const adminHash = salt + ":" + scryptSync(password, salt, 64).toString("hex");
+  const { api } = await fixture(t, { adminPassword: "", adminHash });
+  const login = await api("/login", { email: "admin@example.com", password });
+  assert.equal(login.data.user.role, "ADMIN");
+  assert.equal(JSON.stringify(login.data).includes(adminHash), false);
+});
 async function fixture(t, extra = {}) {
   const server = createReviewServer({
     dbPath: ":memory:",
@@ -287,4 +297,140 @@ test("publication gate fails closed and health exposes no secrets", async (t) =>
   const root = await fetch(base + "/", { redirect: "manual" });
   assert.equal(root.status, 302);
   assert.equal(root.headers.get("location"), "/review/");
+});
+
+test("password changes verify the current password and invalidate only all owner sessions", async (t) => {
+  const { api, signup } = await fixture(t);
+  const owner = await signup("owner@example.com");
+  const second = await api("/login", {
+    email: "owner@example.com",
+    password: "password-secure-123",
+  });
+  const other = await signup("other@example.com");
+  const change = {
+    currentPassword: "password-secure-123",
+    newPassword: "replacement-secure-456",
+  };
+  assert.equal((await api("/password", change)).status, 401);
+  assert.equal(
+    (
+      await api("/password", change, owner.cookie, {
+        origin: "https://evil.example",
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (await api("/password", { ...change, newPassword: "short" }, owner.cookie))
+      .status,
+    400
+  );
+  assert.equal(
+    (
+      await api(
+        "/password",
+        { ...change, currentPassword: "incorrect-current-123" },
+        owner.cookie
+      )
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await api(
+        "/password",
+        { ...change, newPassword: change.currentPassword },
+        owner.cookie
+      )
+    ).status,
+    400
+  );
+  assert.notEqual(
+    (await api("/session", undefined, second.cookie)).data.user,
+    null
+  );
+  const result = await api("/password", change, owner.cookie);
+  assert.deepEqual(result.data, { ok: true });
+  assert.match(result.headers.get("set-cookie"), /Max-Age=0/);
+  for (const session of [owner.cookie, second.cookie])
+    assert.equal((await api("/session", undefined, session)).data.user, null);
+  assert.equal(
+    (await api("/session", undefined, other.cookie)).data.user.id,
+    other.data.user.id
+  );
+  assert.equal(
+    (
+      await api("/login", {
+        email: "owner@example.com",
+        password: change.currentPassword,
+      })
+    ).status,
+    401
+  );
+  assert.equal(
+    (
+      await api("/login", {
+        email: "owner@example.com",
+        password: change.newPassword,
+      })
+    ).status,
+    200
+  );
+});
+test("administrator password change works and incorrect-current attempts are limited", async (t) => {
+  const { api, signup } = await fixture(t);
+  const admin = await api("/login", {
+    email: "admin@example.com",
+    password: "admin-password-secure",
+  });
+  assert.equal(
+    (
+      await api(
+        "/password",
+        {
+          currentPassword: "admin-password-secure",
+          newPassword: "new-admin-password-secure",
+        },
+        admin.cookie
+      )
+    ).status,
+    200
+  );
+  assert.equal(
+    (
+      await api("/login", {
+        email: "admin@example.com",
+        password: "new-admin-password-secure",
+      })
+    ).data.user.role,
+    "ADMIN"
+  );
+  const owner = await signup("owner@example.com");
+  for (let i = 0; i < 10; i++)
+    assert.equal(
+      (
+        await api(
+          "/password",
+          {
+            currentPassword: "incorrect-password-123",
+            newPassword: "replacement-password-123",
+          },
+          owner.cookie
+        )
+      ).status,
+      403
+    );
+  assert.equal(
+    (
+      await api(
+        "/password",
+        {
+          currentPassword: "password-secure-123",
+          newPassword: "replacement-password-123",
+        },
+        owner.cookie
+      )
+    ).status,
+    429
+  );
 });

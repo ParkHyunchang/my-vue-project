@@ -20,6 +20,7 @@ function createReviewServer(options = {}) {
       options.origin || process.env.REVIEW_ORIGIN || "http://localhost:3300",
     secureCookies: options.secureCookies !== false,
     adminEmail: options.adminEmail ?? process.env.REVIEW_ADMIN_EMAIL ?? "",
+    adminHash: options.adminHash ?? process.env.REVIEW_ADMIN_HASH ?? "",
     adminPassword:
       options.adminPassword ?? process.env.REVIEW_ADMIN_PASSWORD ?? "",
     statsToken: options.statsToken ?? process.env.REVIEW_STATS_TOKEN ?? "",
@@ -57,9 +58,10 @@ function createReviewServer(options = {}) {
     const actual = scryptSync(password, salt, 64);
     return timingSafeEqual(actual, Buffer.from(key, "hex"));
   }
+  const hasBootstrapHash = /^[a-f0-9]{32}:[a-f0-9]{128}$/.test(config.adminHash);
   const configured =
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.adminEmail) &&
-    config.adminPassword.length >= 12;
+    (hasBootstrapHash || config.adminPassword.length >= 12);
   if (
     configured &&
     !db
@@ -71,7 +73,7 @@ function createReviewServer(options = {}) {
     ).run(
       config.adminEmail.toLowerCase(),
       "관리자",
-      passwordHash(config.adminPassword),
+      hasBootstrapHash ? config.adminHash : passwordHash(config.adminPassword),
       "ADMIN"
     );
   const rate = new Map();
@@ -306,6 +308,39 @@ function createReviewServer(options = {}) {
         return send(200, { ok: true });
       }
       needUser();
+      if (api === "/password" && req.method === "POST") {
+        const currentPassword = text(body.currentPassword, 256, 12);
+        const newPassword = text(body.newPassword, 256, 12);
+        const key = "password:" + user.id;
+        const now = Date.now();
+        let attempts = rate.get(key);
+        if (!attempts || attempts.until <= now) {
+          attempts = { count: 0, until: now + 15 * 60 * 1000 };
+          rate.set(key, attempts);
+        }
+        if (++attempts.count > 10)
+          fail(429, "시도가 많습니다. 15분 후 다시 시도하세요.");
+        if (!passwordMatches(currentPassword, user.password))
+          fail(403, "현재 비밀번호를 확인하세요.");
+        if (newPassword === currentPassword)
+          fail(400, "현재와 다른 새 비밀번호를 입력하세요.");
+        const replacement = passwordHash(newPassword);
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.prepare("UPDATE users SET password=? WHERE id=?").run(
+            replacement,
+            user.id
+          );
+          db.prepare("DELETE FROM sessions WHERE user_id=?").run(user.id);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        rate.delete(key);
+        cookie("", 0);
+        return send(200, { ok: true });
+      }
       if (api === "/admin/users" && req.method === "GET") {
         admin();
         return send(200, {

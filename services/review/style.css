@@ -1,6 +1,21 @@
 * {
   box-sizing: border-box;
 }
+.account.signed-in {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+#password-form {
+  max-width: 520px;
+}
+@media (max-width: 600px) {
+  .account.signed-in {
+    max-width: 60%;
+  }
+  #password-panel .section-heading {
+    align-items: flex-start;
+  }
+}
 :root {
   font-family: Inter, Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;

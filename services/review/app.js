@@ -105,14 +105,21 @@ function clearPrivateViews() {
     "#payment-form",
     "#login-form",
     "#register-form",
+    "#password-form",
   ])
     $(selector).reset();
   $("#new-request").hidden = true;
+  $("#password-panel").hidden = true;
 }
 function renderAccount() {
-  $("#search").disabled = $("#scope").disabled = $("#refresh").disabled = !state.user;
+  $("#search").disabled =
+    $("#scope").disabled =
+    $("#refresh").disabled =
+      !state.user;
   const container = $("#account");
   container.replaceChildren();
+  container.classList.toggle("signed-in", !!state.user);
+  if (!state.user) $("#password-panel").hidden = true;
   $("#admin").hidden = state.user?.role !== "ADMIN";
   $("#payment-form").hidden = !state.paidEnabled;
   $("#start-request").textContent =
@@ -125,6 +132,22 @@ function renderAccount() {
     container.append(button("로그인 · 가입", async () => showAuth(), true));
   else {
     container.append(el("span", state.user.name + " 님"));
+    const passwordButton = button(
+      "비밀번호 변경",
+      async () => {
+        $("#password-panel").hidden = false;
+        $("#password-panel").scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+        $("#password-form").elements.currentPassword.focus({
+          preventScroll: true,
+        });
+      },
+      true
+    );
+    passwordButton.id = "change-password";
+    container.append(passwordButton);
     container.append(
       button(
         "로그아웃",
@@ -171,7 +194,8 @@ async function loadRequests() {
   if (!state.user) {
     state.requests = [];
     $("#request-list").replaceChildren();
-    $("#board-state").textContent = "로그인하면 등록된 리뷰 의뢰를 볼 수 있습니다.";
+    $("#board-state").textContent =
+      "로그인하면 등록된 리뷰 의뢰를 볼 수 있습니다.";
     return;
   }
   $("#board-state").textContent = "의뢰를 불러오고 있습니다.";
@@ -431,6 +455,38 @@ bindForm("#login-form", async (input, form) => {
   await loadRequests();
   announce("로그인했습니다.");
 });
+bindForm("#password-form", async (input, form) => {
+  if (!state.user) throw new Error("로그인한 뒤 비밀번호를 변경해 주세요.");
+  if (
+    !input.currentPassword ||
+    input.newPassword.length < 12 ||
+    input.newPassword.length > 256
+  )
+    throw new Error("현재 비밀번호와 12자 이상인 새 비밀번호를 입력해 주세요.");
+  if (input.newPassword !== input.confirmPassword)
+    throw new Error("새 비밀번호와 확인 입력이 일치하지 않습니다.");
+  try {
+    const result = await api("/password", {
+      currentPassword: input.currentPassword,
+      newPassword: input.newPassword,
+    });
+    if (result?.ok !== true) throw new Error("Invalid response");
+  } catch {
+    throw new Error(
+      "비밀번호를 변경하지 못했습니다. 현재 비밀번호와 연결 상태를 확인하고 다시 시도해 주세요."
+    );
+  } finally {
+    form.reset();
+  }
+  state.user = null;
+  clearPrivateViews();
+  renderAccount();
+  await loadRequests();
+  showAuth();
+  announce(
+    "비밀번호를 변경했습니다. 모든 기기에서 로그아웃되었습니다. 새 비밀번호로 다시 로그인해 주세요."
+  );
+});
 bindForm("#register-form", async (input, form) => {
   if (!state.configured)
     throw new Error("관리자 설정이 완료되면 가입할 수 있습니다.");
@@ -521,6 +577,11 @@ $("#search").addEventListener("input", renderRequests);
 $("#scope").addEventListener("change", renderRequests);
 $("#close-auth").addEventListener("click", () => {
   $("#auth").hidden = true;
+});
+$("#close-password").addEventListener("click", () => {
+  $("#password-form").reset();
+  $("#password-panel").hidden = true;
+  $("#change-password")?.focus();
 });
 $("#close-request").addEventListener("click", () => {
   if (

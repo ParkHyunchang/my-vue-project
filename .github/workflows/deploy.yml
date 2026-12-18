@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - "services/review/**"
       - ".github/workflows/review-market.yml"
+      - ".github/workflows/review-connect.yml"
 
 jobs:
   build-and-deploy:

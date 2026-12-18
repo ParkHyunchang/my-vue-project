@@ -65,6 +65,57 @@
           </ol>
         </aside>
       </section>
+      <section
+        id="password-panel"
+        class="panel"
+        aria-labelledby="password-title"
+        hidden
+      >
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">ACCOUNT SECURITY</p>
+            <h2 id="password-title">비밀번호 변경</h2>
+          </div>
+          <button class="quiet" id="close-password" type="button">닫기</button>
+        </div>
+        <p class="muted">
+          변경하면 모든 기기에서 로그아웃됩니다. 새 비밀번호로 다시 로그인해
+          주세요.
+        </p>
+        <form id="password-form">
+          <label
+            >현재 비밀번호<input
+              name="currentPassword"
+              type="password"
+              autocomplete="current-password"
+              required
+              maxlength="256"
+          /></label>
+          <label
+            >새 비밀번호<input
+              name="newPassword"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength="12"
+              maxlength="256"
+              aria-describedby="password-help"
+          /></label>
+          <p id="password-help" class="muted">
+            12자 이상, 256자 이하로 입력하세요.
+          </p>
+          <label
+            >새 비밀번호 확인<input
+              name="confirmPassword"
+              type="password"
+              autocomplete="new-password"
+              required
+              minlength="12"
+              maxlength="256"
+          /></label>
+          <button>비밀번호 변경하고 다시 로그인</button>
+        </form>
+      </section>
       <section id="auth" class="panel" hidden>
         <div class="section-heading">
           <div>

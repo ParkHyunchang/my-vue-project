@@ -6,6 +6,7 @@ const { chromium } = require("playwright");
 const { createReviewServer } = require("./server.cjs");
 const origin = "http://127.0.0.1:13453";
 const password = "synthetic-browser-password-123";
+const changedPassword = "synthetic-changed-password-456";
 
 async function run() {
   const server = createReviewServer({ dbPath: ":memory:", origin, secureCookies: false,
@@ -44,6 +45,14 @@ async function run() {
         await page.getByRole("button", { name: "가입하기", exact: true }).click();
         await page.locator("#account").getByText(name + " 님", { exact: true }).waitFor();
       };
+      const login = async (page, value) => {
+        if(!await page.locator("#login-form").isVisible())await page.getByRole("button", { name: "로그인 · 가입", exact: true }).click();
+        await page.locator("#login-form [name=email]").fill(`client${width}@example.test`);
+        await page.locator("#login-form [name=password]").fill(value);
+        const response=page.waitForResponse(r=>r.url()===origin+"/review/api/login" && r.request().method()==="POST");
+        await page.locator("#login-form").getByRole("button", { name: "로그인", exact: true }).click();
+        return (await response).status();
+      };
       const open = async page => {
         await page.locator("#refresh").click();
         await page.locator(".request-card").filter({ hasText: `브라우저 검증 ${width}` }).getByRole("button").click();
@@ -56,6 +65,45 @@ async function run() {
         assert.equal(await client.locator("#notice.error").isVisible(),false);
         if(process.env.REVIEW_CAPTURE)await client.screenshot({ path: `${process.env.REVIEW_CAPTURE}-home-${width}.png`, fullPage: true });
         await signup(client, "client"); await signup(reviewer, "reviewer");
+        const secondSession = await createPage();
+        assert.equal(await login(secondSession,password),200);
+        await secondSession.locator("#account").getByText("client 님",{exact:true}).waitFor();
+        await client.locator("#change-password").click();
+        const passwordForm=client.locator("#password-form");
+        const fillPassword=async current=>{
+          await passwordForm.locator("[name=currentPassword]").fill(current);
+          await passwordForm.locator("[name=newPassword]").fill(changedPassword);
+          await passwordForm.locator("[name=confirmPassword]").fill(changedPassword);
+        };
+        await fillPassword("synthetic-incorrect-password");
+        await overflow(client,"password form");
+        let passwordPosts=0;
+        client.on("request",request=>{if(request.url()===origin+"/review/api/password" && request.method()==="POST")passwordPosts++;});
+        await passwordForm.locator("[name=confirmPassword]").fill("synthetic-nonmatching-password");
+        await passwordForm.getByRole("button").click();
+        await client.locator("#notice.error").filter({hasText:"일치하지 않습니다"}).waitFor();
+        assert.equal(passwordPosts,0,"confirmation mismatch must not submit");
+        await passwordForm.locator("[name=confirmPassword]").fill(changedPassword);
+        const rejected=client.waitForResponse(r=>r.url()===origin+"/review/api/password");
+        await passwordForm.getByRole("button").click();
+        assert.equal((await rejected).status(),403);
+        await client.locator("#notice.error").filter({hasText:"변경하지 못했습니다"}).waitFor();
+        assert.ok(await passwordForm.locator("input").evaluateAll(nodes=>nodes.every(n=>n.value==="")),"failed password inputs cleared");
+        assert.ok(await client.locator("#account").getByText("client 님",{exact:true}).isVisible());
+        await fillPassword(password);
+        const changed=client.waitForResponse(r=>r.url()===origin+"/review/api/password");
+        await passwordForm.getByRole("button").click();
+        assert.equal((await changed).status(),200);
+        await client.locator("#notice").filter({hasText:"모든 기기에서 로그아웃"}).waitFor();
+        assert.equal(passwordPosts,2);
+        assert.ok(await passwordForm.locator("input").evaluateAll(nodes=>nodes.every(n=>n.value==="")),"successful password inputs cleared");
+        assert.equal(await client.locator("#password-panel").isVisible(),false);
+        await secondSession.reload({waitUntil:"networkidle"});
+        await secondSession.getByRole("button",{name:"로그인 · 가입",exact:true}).waitFor();
+        assert.equal(await login(client,password),401);
+        await client.locator("#notice.error").waitFor();
+        assert.equal(await login(client,changedPassword),200);
+        await client.locator("#account").getByText("client 님",{exact:true}).waitFor();
         await admin.getByRole("button", { name: "로그인 · 가입", exact: true }).click();
         await admin.locator("#login-form [name=email]").fill("browser-admin@example.test");
         await admin.locator("#login-form [name=password]").fill(password);
@@ -92,7 +140,7 @@ async function run() {
         await overflow(admin, "admin");
         if(process.env.REVIEW_CAPTURE)await client.screenshot({ path: `${process.env.REVIEW_CAPTURE}-${width}.png` });
         assert.deepEqual(errors, []);
-        console.log(`PASS ${width}px: signup, free request, reviewer assignment, matching, review, completion, zero revenue, no overflow`);
+        console.log(`PASS ${width}px: signup, password validation/change/session revocation/relogin, free request, reviewer assignment, matching, review, completion, zero revenue, no overflow`);
       } finally { for(const context of contexts)await context.close(); }
     }
   } finally {

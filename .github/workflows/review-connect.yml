@@ -1,0 +1,88 @@
+name: Connect private review service
+on:
+  workflow_dispatch:
+    inputs:
+      deployed_commit:
+        description: Verified private review image commit
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: review-market-nas
+  cancel-in-progress: false
+jobs:
+  connect:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1
+        env:
+          RELEASE: ${{ inputs.deployed_commit }}
+        with:
+          host: ${{ secrets.NAS_HOST }}
+          username: ${{ secrets.NAS_USER }}
+          password: ${{ secrets.NAS_SSH_PASSWORD }}
+          envs: RELEASE
+          script: |
+            set -eu
+            umask 077
+            export PATH="/usr/local/bin:$PATH"
+            cd /volume1/docker/review-market
+            office=/volume1/docker/my-vue-project_backend
+            compose() { docker-compose -p review-market -f compose.yaml "$@"; }
+            test -f "$office/.env" && test ! -L "$office/.env" || exit 1
+            test -f .env && test ! -L .env || exit 1
+            echo "$RELEASE" | grep -Eq '^[0-9a-f]{40}$' || exit 1
+            body=$(curl -fsS --max-time 8 http://127.0.0.1:3310/review/health)
+            echo "$body" | grep -Fq "\"commitSha\":\"$RELEASE\"" || exit 1
+            echo "$body" | grep -Fq '"published":false' || exit 1
+            grep -q 'REVIEW_ADMIN_HASH' compose.yaml || exit 1
+            image=$(sed -n 's/^REVIEW_IMAGE=//p' .env)
+            test "$image" = "ghcr.io/parkhyunchang/my-vue-project/review-market:$RELEASE"
+            seed=review-setup-56.txt
+            test -f "$seed" && test ! -L "$seed" || exit 1
+            owner=$(sed -n '1p' "$seed")
+            mail=$(sed -n '2p' "$seed")
+            printf '%s\n' "$owner" | grep -Eq '^[a-zA-Z0-9_.-]{1,64}$' || exit 1
+            printf '%s\n' "$mail" | grep -Eq '^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$' || exit 1
+            echo "Verified the staged image and local setup request"
+            if ! grep -q '^COMPANY_WORKER_TOKEN=' .env; then
+              if grep -Eq '^(REVIEW_ADMIN_|REVIEW_STATS_TOKEN=)' .env || grep -Eq '^COMPANY_WORKER_(TOKEN|OWNER)=' "$office/.env"; then exit 1; fi
+              test ! -e review-admin-initial.txt && test ! -L review-admin-initial.txt || exit 1
+              (set -C; openssl rand -hex 24 > review-admin-initial.txt)
+              chmod 600 review-admin-initial.txt
+              digest=$(docker run --rm -i --network none --read-only --cap-drop ALL "$image" node -e 'const c=require("node:crypto"),s=c.randomBytes(16).toString("hex"),p=require("fs").readFileSync(0,"utf8").trim();if(p.length!==48)process.exit(1);process.stdout.write(s+":"+c.scryptSync(p,s,64).toString("hex"))' < review-admin-initial.txt)
+              test "${#digest}" = 161
+              worker=$(openssl rand -hex 32)
+              stats=$(openssl rand -hex 32)
+              chmod 600 .env
+              printf '\nREVIEW_ADMIN_EMAIL=%s\nREVIEW_ADMIN_HASH=%s\nREVIEW_STATS_TOKEN=%s\nCOMPANY_WORKER_TOKEN=%s\n' "$mail" "$digest" "$stats" "$worker" >> .env
+            fi
+            test "$(sed -n 's/^REVIEW_ADMIN_EMAIL=//p' .env)" = "$mail"
+            worker=$(sed -n 's/^COMPANY_WORKER_TOKEN=//p' .env)
+            test "${#worker}" = 64
+            compose up -d --no-deps market
+            sleep 6
+            curl -fsS --max-time 10 http://127.0.0.1:3310/review/health | grep -q '"configured":true' || exit 1
+            echo "Administrator initialized on the NAS"
+            if ! grep -Eq '^COMPANY_WORKER_(TOKEN|OWNER)=' "$office/.env"; then
+              printf '\nCOMPANY_WORKER_OWNER=%s\nCOMPANY_WORKER_TOKEN=%s\n' "$owner" "$worker" >> "$office/.env"
+            fi
+            test "$(sed -n 's/^COMPANY_WORKER_TOKEN=//p' "$office/.env")" = "$worker"
+            test "$(sed -n 's/^COMPANY_WORKER_OWNER=//p' "$office/.env")" = "$owner"
+            (cd "$office" && docker-compose up -d --no-deps backend)
+            echo "Waiting for the authenticated release endpoint"
+            verified=no
+            for i in $(seq 1 25); do
+              sleep 6
+              if compose --profile release run --rm --no-deps -T worker node -e 'const e=process.env; (async()=>{const r=await fetch(e.COMPANY_ORIGIN+"/api/company-worker/live",{headers:{Authorization:"Bearer "+e.COMPANY_WORKER_TOKEN},signal:AbortSignal.timeout(6000),redirect:"error"});if(!r.ok||!Array.isArray(await r.json()))throw Error();const h=await fetch(e.REVIEW_ORIGIN+"/review/health",{signal:AbortSignal.timeout(6000),redirect:"error"});const d=await h.json();if(!d.ok||!d.configured||d.published||d.commitSha!==e.REVIEW_COMMIT)throw Error()})().catch(()=>process.exit(1))'; then
+                verified=yes
+                break
+              fi
+            done
+            test "$verified" = yes
+            compose --profile release up -d --no-deps worker
+            sleep 6
+            compose --profile release exec -T worker node -e 'if(!require("node:fs").existsSync("/gate"))process.exit(1)'
+            echo "Authenticated release worker and HTTPS health verified"
