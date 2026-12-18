@@ -22,15 +22,27 @@ async function review(browser,width,role) {
     if(req.method()==='POST'){
       const body=req.postDataJSON();
       if(url.pathname.endsWith('/tasks')){
-        data.tasks.unshift({...body,id:7,status:'ACTIVE',createdAt:new Date(),updatedAt:new Date(),version:0,history:[],steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:''}))});
+        data.tasks.unshift({...body,id:7+data.tasks.length,status:'ACTIVE',createdAt:new Date(),updatedAt:new Date(),version:0,history:[],steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:''}))});
       } else {
         const t=data.tasks[0];
         assert.equal(t.version++,body.version);
         actions.push(body.action);
         if(body.action==='APPROVE')t.status='APPROVED';
+        else if(body.action==='CANCEL')t.status='CANCELED';
+        else if(['REWORK','DECIDE'].includes(body.action)){
+          const index=t.steps.findIndex(s=>s.role===body.role);
+          assert.ok(index>=0 && t.steps[index].report);
+          assert.ok(body.text?.trim());
+          t.history.push({revision:t.history.length+1,steps:structuredClone(t.steps),feedback:t.feedback||'',recordedAt:new Date(),request:t.revisionBrief||''});
+          t.steps=t.steps.map((s,i)=>i>index || (i===index && body.action==='REWORK')?{role:s.role,report:'',provider:''}:s);
+          t.feedback=t.revisionBrief=body.text;
+          t.status='ACTIVE';
+        }
         else {
+          assert.ok(['RUN','CODEX_RESULT'].includes(body.action));
           const step=t.steps.find(s=>!s.report);
-          step.report=body.text||'합성 검토 결과입니다.';
+          assert.ok(step);
+          step.report=body.text||(step.role==='PLANNING'?'선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 기능 확장 후 검증':'합성 검토 결과입니다.');
           step.provider=body.text?'CODEX_USER_SUBMITTED':'SYNTHETIC';
           if(!body.text)data.used++;
           if(t.steps.every(s=>s.report))t.status='REVIEW';
@@ -66,18 +78,40 @@ async function review(browser,width,role) {
     await page.locator('.create-card textarea').fill('업무 화면을 개발하고 검토해주세요.');
     await click('업무 등록');
     await page.locator('.check input').first().check();
+    await click('기획부 AI 실행');
+    const planning=page.locator('.role-feedback[data-role="PLANNING"]');
+    await planning.waitFor();
+    assert.deepEqual(actions,['RUN']);
+    assert.ok(data.tasks[0].steps[0].report);
+    assert.ok(data.tasks[0].steps.slice(1).every(s=>!s.report));
+    await planning.locator('textarea').fill('비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
+    await planning.getByRole('button',{name:'재검토 요청',exact:true}).click();
+    await page.getByRole('button',{name:'기획부 AI 실행',exact:true}).waitFor();
+    assert.deepEqual(actions,['RUN','REWORK']);
+    assert.ok(data.tasks[0].steps.every(s=>!s.report));
+    assert.ok(data.tasks[0].history[0].steps[0].report);
+    await page.locator('.check input').first().check();
+    await click('기획부 AI 실행');
+    await planning.waitFor();
+    await planning.getByRole('radio',{name:/선택안 1/}).check();
+    await planning.getByRole('button',{name:'선택한 방향으로 진행',exact:true}).click();
+    await page.getByRole('button',{name:'디자인부 AI 실행',exact:true}).waitFor();
+    assert.deepEqual(actions,['RUN','REWORK','RUN','DECIDE']);
+    assert.ok(data.tasks[0].steps[0].report);
+    assert.ok(data.tasks[0].steps.slice(1).every(s=>!s.report));
+    await page.locator('.check input').first().check();
     await click('개발 전까지 자동 진행');
     await page.locator('.bridge summary').click();
     const download=page.waitForEvent('download');
     await click('작업 파일 받기');
     const job=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
-    assert.equal(job.version,2);
+    assert.equal(job.version,5);
     assert.equal(JSON.parse(require('./company-codex.cjs').run([await (await download).path()])).mode,'dry-run');
     const file=page.locator('.bridge input');
     const upload=version=>file.setInputFiles({name:'report.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({schema:1,taskId:7,version,report:'모의 결과 확인'}))});
-    await upload(1);
+    await upload(4);
     await page.locator('.bridge [role=alert]').waitFor();
-    await upload(2);
+    await upload(5);
     await click('검토한 결과 전달');
     await click('검토한 실제 개발 결과 등록');
     await page.locator('.bridge').waitFor({state:'detached'});
@@ -87,7 +121,7 @@ async function review(browser,width,role) {
     await page.locator('.check input').first().check();
     await click('업무 승인');
     await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor({state:'detached'});
-    assert.deepEqual(actions,['RUN','RUN','CODEX_RESULT','RUN','APPROVE']);
+    assert.deepEqual(actions,['RUN','REWORK','RUN','DECIDE','RUN','CODEX_RESULT','RUN','APPROVE']);
     await page.getByText('승인 자료 활용',{exact:false}).first().click();
     await page.locator('.doc summary').first().click();
     const exported=page.waitForEvent('download');
@@ -103,6 +137,23 @@ async function review(browser,width,role) {
     await page.locator('input[type=date]').fill('2099-02-01');
     await click('정기 업무 등록');
     await page.locator('.routine').waitFor();
+    await page.locator('.create-card input').fill('전체 AI 검토 후 취소 확인');
+    await page.locator('.create-card textarea').fill('네 역할의 보고서를 순서대로 검토할 테스트 업무입니다.');
+    await click('업무 등록');
+    await page.locator('.check input').first().check();
+    page.once('dialog',dialog=>dialog.accept());
+    await click('마지막까지 AI 검토');
+    await page.getByRole('button',{name:'업무 승인',exact:true}).waitFor();
+    assert.equal(data.tasks[0].id,8);
+    assert.equal(data.tasks[0].status,'REVIEW');
+    assert.ok(data.tasks[0].steps.every(s=>s.report));
+    assert.deepEqual(actions.slice(-4),['RUN','RUN','RUN','RUN']);
+    page.once('dialog',dialog=>dialog.accept());
+    await click('업무 취소');
+    await page.getByRole('button',{name:'업무 취소',exact:true}).waitFor({state:'detached'});
+    assert.equal(data.tasks[0].status,'CANCELED');
+    assert.equal(data.tasks[1].status,'APPROVED');
+    assert.equal(actions.at(-1),'CANCEL');
     if(process.env.COMPANY_CAPTURE) await page.screenshot({path:'.team47-'+width+'.png'});
     assert.deepEqual(errors,[]);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));

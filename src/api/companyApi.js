@@ -7,5 +7,5 @@ export const addRoutine = input => http.post(base + '/routines', input).then(dat
 export const removeRoutine = id => http.delete(base + '/routines/' + id).then(data);
 export const getCompany = () => http.get(base).then(data);
 export const createTask = ({ title, brief }) => http.post(base + '/tasks', { title, brief }).then(data);
-export const actOnTask = (id, { action, version, text }) =>
-  http.post(base + '/tasks/' + id + '/actions', { action, version, text }).then(data);
+export const actOnTask = (id, { action, version, text, role }) =>
+  http.post(base + '/tasks/' + id + '/actions', { action, version, text, role }).then(data);

@@ -224,6 +224,14 @@
               }}</strong>
             </div>
           </div>
+          <PlanningReply
+            v-if="['ACTIVE', 'REVIEW'].includes(selected.status) && completed(selected) > 0 && !autoRunning"
+            :key="selected.id + ':' + selected.version"
+            :task="selected"
+            :disabled="busy || !canAct"
+            @reply="reply"
+            @dirty="replyDirty = $event"
+          />
           <section
             v-if="selected.status === 'ACTIVE'"
             class="action-panel"
@@ -231,7 +239,7 @@
             <h3>{{ roleLabel(nextRole(selected)) }} 작업</h3>
             <p>
               실행하면 업무 지시와 앞선 역할의 결과가 연결된 외부 AI 제공자에게
-              전달됩니다. 한 번에 다음 역할 하나를 실행합니다.
+              전달됩니다. 방향을 정하는 중이라면 한 역할씩 실행하세요.
             </p>
             <p
               v-if="used !== null && limit !== null && used >= limit"
@@ -274,9 +282,16 @@
                     limit === null ||
                     used >= limit
                 "
-                @click="runUntilDevelopment"
+                @click="runSequence(false)"
               >
                 개발 전까지 자동 진행
+              </button><button
+                v-if="selected.steps.length - completed(selected) > 1"
+                class="secondary"
+                :disabled="busy || autoRunning || !canAct || !externalConfirmed || used === null || limit === null || used >= limit"
+                @click="runSequence(true)"
+              >
+                마지막까지 AI 검토
               </button><button
                 v-if="autoRunning"
                 class="secondary"
@@ -289,8 +304,8 @@
                 멈춥니다.
               </p>
               <p>
-                기획·디자인을 순서대로 실행하고 개발 차례에서 멈춥니다. 검증만
-                남았다면 검증을 실행합니다.
+                실제 개발을 맡기려면 개발 전에 멈추세요. 마지막까지 진행하면
+                AI 보고서만 생성하고 대표 승인을 기다립니다.
               </p>
             </div>
             <template v-if="nextRole(selected) === 'DEVELOPMENT'">
@@ -335,7 +350,7 @@
               @click="act('APPROVE')"
             >
               업무 승인
-            </button><label>수정 지시<textarea
+            </button><label>전체 재작업 지시<textarea
               maxlength="20000"
               v-model="feedback"
               rows="3"
@@ -346,7 +361,7 @@
               :disabled="busy || autoRunning || !canAct || !feedback.trim()"
               @click="act('REVISE', feedback)"
             >
-              수정 요청
+              처음부터 다시 요청
             </button>
           </section>
           <section class="meeting">
@@ -434,6 +449,7 @@ import { getCompany, createTask, actOnTask } from "@/api/companyApi";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
+import PlanningReply from "@/components/company/PlanningReply.vue";
 import { apiErrorMessage } from "@/utils/apiError";
 const roles = [
   { id: "PLANNING", label: "기획부" },
@@ -462,6 +478,7 @@ const selectedId = ref(null),
   title = ref(""),
   brief = ref(""),
   feedback = ref(""),
+  replyDirty = ref(false),
   codeResult = ref(""),
   externalConfirmed = ref(false),
   approvalConfirmed = ref(false),
@@ -527,6 +544,7 @@ const filtered = computed(() =>
   )
 );
 function resetReview() {
+  replyDirty.value = false;
   externalConfirmed.value = false;
   approvalConfirmed.value = false;
   feedback.value = "";
@@ -535,7 +553,7 @@ function resetReview() {
 async function select(id) {
   if (busy.value || autoRunning.value) return;
   if (
-    (feedback.value || codeResult.value) &&
+    (replyDirty.value || feedback.value || codeResult.value) &&
     !window.confirm("입력 중인 수정 지시·개발 결과를 버리고 업무를 바꿀까요?")
   )
     return;
@@ -563,9 +581,7 @@ async function load() {
       previousVersion !== undefined &&
       refreshed.version !== previousVersion
     ) {
-      codeResult.value = "";
-      approvalConfirmed.value = false;
-      externalConfirmed.value = false;
+      resetReview();
     }
     tasks.value = data.tasks;
     used.value = Number.isFinite(data.used) ? data.used : null;
@@ -588,6 +604,7 @@ async function load() {
 async function create() {
   if (busy.value || !canAct.value || !title.value.trim() || !brief.value.trim())
     return;
+  if (!confirmDiscard()) return;
   busy.value = true;
   actionError.value = "";
   notice.value = "";
@@ -621,7 +638,16 @@ async function create() {
   }
   if (!disposed) await load();
 }
-async function act(action, text, automatic = false) {
+function confirmDiscard(action) {
+  const pending = (replyDirty.value && !["REWORK", "DECIDE"].includes(action)) ||
+    (feedback.value && action !== "REVISE") ||
+    (codeResult.value && action !== "CODEX_RESULT");
+  return !pending || window.confirm("저장하지 않은 회신이나 입력 내용을 버리고 진행할까요?");
+}
+function reply(action, text, role) {
+  return act(action, text, false, role);
+}
+async function act(action, text, automatic = false, role) {
   if (
     busy.value ||
     !canAct.value ||
@@ -631,6 +657,7 @@ async function act(action, text, automatic = false) {
     return false;
   if (action === "RUN" && !automatic && !externalConfirmed.value) return false;
   if (action === "APPROVE" && !approvalConfirmed.value) return false;
+  if (!automatic && !confirmDiscard(action)) return false;
   const task = selected.value,
     expected = nextRole(task),
     before = task.version;
@@ -643,6 +670,7 @@ async function act(action, text, automatic = false) {
     const response = await actOnTask(task.id, {
       action,
       version: before,
+      role,
       ...(text ? { text: text.trim() } : {}),
     });
     if (disposed) return false;
@@ -659,7 +687,9 @@ async function act(action, text, automatic = false) {
         "역할 결과가 생성되지 않았습니다. 현황을 확인한 뒤 다시 시도하세요.";
     } else {
       resetReview();
-      notice.value = "업무 상태를 반영했습니다.";
+      notice.value = action === "REWORK"
+        ? roleLabel(role) + "부터 다시 진행합니다. 실행 버튼을 눌러주세요."
+        : action === "DECIDE" ? "선택한 방향을 저장했습니다." : "업무 상태를 반영했습니다.";
       success = true;
     }
   } catch (failure) {
@@ -680,7 +710,7 @@ async function act(action, text, automatic = false) {
         selected.value?.version === resultVersion))
   );
 }
-async function runUntilDevelopment() {
+async function runSequence(throughReview) {
   if (
     autoRunning.value ||
     busy.value ||
@@ -689,6 +719,11 @@ async function runUntilDevelopment() {
   )
     return;
   const id = selected.value?.id;
+  if (!id || !confirmDiscard()) return;
+  const remaining = selected.value.steps.length - completed(selected.value);
+  if (throughReview && !window.confirm(
+    `검증까지 최대 ${remaining}회 외부 AI를 호출합니다. 오늘 남은 한도는 ${limit.value - used.value}회입니다. 개발은 분석 보고서만 작성하며 코드 변경, 승인, 배포는 하지 않습니다. 진행할까요?`
+  )) return;
   autoRunning.value = true;
   autoStop.value = false;
   try {
@@ -701,7 +736,7 @@ async function runUntilDevelopment() {
         task?.id !== id ||
         task.status !== "ACTIVE" ||
         !role ||
-        role === "DEVELOPMENT" ||
+        (!throughReview && role === "DEVELOPMENT") ||
         used.value === null ||
         limit.value === null ||
         used.value >= limit.value
