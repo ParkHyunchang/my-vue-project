@@ -1,0 +1,41 @@
+name: review-market
+x-common: &common
+  image: ${REVIEW_IMAGE:?set immutable image}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=16m"]
+  pids_limit: 96
+  mem_limit: 384m
+services:
+  market:
+    <<: *common
+    ports: ["127.0.0.1:3310:3300"]
+    volumes:
+      - storage:/data
+      - release:/gate:ro
+    environment:
+      REVIEW_ORIGIN: ${REVIEW_ORIGIN:-https://hyunchang.synology.me:3311}
+      REVIEW_ADMIN_EMAIL: ${REVIEW_ADMIN_EMAIL:-}
+      REVIEW_ADMIN_PASSWORD: ${REVIEW_ADMIN_PASSWORD:-}
+      REVIEW_STATS_TOKEN: ${REVIEW_STATS_TOKEN:-}
+      REVIEW_FEE_PERCENT: "0"
+      REVIEW_PAID_ENABLED: "false"
+  worker:
+    <<: *common
+    profiles: [release]
+    command: ["node", "worker.cjs"]
+    healthcheck:
+      disable: true
+    depends_on: [market]
+    volumes:
+      - release:/gate
+    environment:
+      REVIEW_ORIGIN: ${REVIEW_ORIGIN:-https://hyunchang.synology.me:3311}
+      COMPANY_ORIGIN: https://hyunchang.synology.me:3101
+      COMPANY_WORKER_TOKEN: ${COMPANY_WORKER_TOKEN:-}
+      REVIEW_STATS_TOKEN: ${REVIEW_STATS_TOKEN:-}
+volumes:
+  storage:
+  release:

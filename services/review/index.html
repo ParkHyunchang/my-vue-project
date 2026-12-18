@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#14283c" />
+    <title>리뷰데스크 · 이력서와 코드, 더 나은 다음 단계</title>
+    <link rel="stylesheet" href="/review/style.css" />
+    <script src="/review/app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="/review/"
+        >리뷰<span>데스크</span><small>개발자를 위한 리뷰 거래</small></a
+      >
+      <div id="account" class="account"></div>
+    </header>
+    <main>
+      <div
+        id="notice"
+        class="notice"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+      <section class="hero">
+        <div>
+          <p class="eyebrow">A BETTER NEXT STEP</p>
+          <h1>혼자 고민한 작업에,<br />새로운 시선을 더하세요.</h1>
+          <p>
+            이력서 첨삭부터 코드 리뷰까지.<br />의뢰를 올리고 리뷰어를 선택해
+            구체적인 피드백을 받아보세요.
+          </p>
+          <button id="start-request">
+            리뷰 의뢰하기 <span aria-hidden="true">↗</span>
+          </button>
+        </div>
+        <aside class="process">
+          <span class="pill">이렇게 진행해요</span>
+          <ol>
+            <li>
+              <b>01</b>
+              <div>
+                <strong>의뢰와 리뷰어 선택</strong>
+                <p>요청 내용과 금액을 정하고, 지원한 리뷰어를 선택하세요.</p>
+              </div>
+            </li>
+            <li>
+              <b>02</b>
+              <div>
+                <strong>리뷰 작업 시작</strong>
+                <p>
+                  무료 시범 운영은 선택 후 바로 시작하며, 유료 의뢰는 입금 확인
+                  후 시작합니다.
+                </p>
+              </div>
+            </li>
+            <li>
+              <b>03</b>
+              <div>
+                <strong>결과 확인과 완료</strong>
+                <p>리뷰 결과를 확인한 뒤 의뢰 완료를 확정하세요.</p>
+              </div>
+            </li>
+          </ol>
+        </aside>
+      </section>
+      <section id="auth" class="panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">YOUR WORKSPACE</p>
+            <h2>리뷰데스크 시작하기</h2>
+          </div>
+          <button class="quiet" id="close-auth" type="button">닫기</button>
+        </div>
+        <p class="muted">이 서비스 전용 계정으로 로그인합니다.</p>
+        <div class="auth-grid">
+          <form id="login-form">
+            <h3>로그인</h3>
+            <label
+              >이메일<input
+                name="email"
+                type="email"
+                autocomplete="username"
+                required
+                maxlength="254" /></label
+            ><label
+              >비밀번호<input
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                required /></label
+            ><button>로그인</button>
+          </form>
+          <form id="register-form">
+            <h3>새 계정 만들기</h3>
+            <label
+              >이름<input
+                name="name"
+                autocomplete="name"
+                required
+                maxlength="80" /></label
+            ><label
+              >이메일<input
+                name="email"
+                type="email"
+                autocomplete="email"
+                required
+                maxlength="254" /></label
+            ><label
+              >비밀번호<input
+                name="password"
+                type="password"
+                autocomplete="new-password"
+                required
+                minlength="12"
+                maxlength="256"
+            /></label>
+            <p class="muted">비밀번호는 12자 이상으로 입력하세요.</p>
+            <button class="secondary">가입하기</button>
+          </form>
+        </div>
+      </section>
+      <section id="new-request" class="panel" hidden>
+        <div class="section-heading">
+          <h2>새 리뷰 의뢰</h2>
+          <button class="quiet" id="close-request" type="button">닫기</button>
+        </div>
+        <form id="request-form">
+          <label
+            >의뢰 제목<input
+              name="title"
+              required
+              maxlength="160"
+              placeholder="예: 백엔드 개발자 이력서 피드백" /></label
+          ><label
+            >리뷰를 받고 싶은 내용<textarea
+              name="details"
+              required
+              maxlength="12000"
+              rows="6"
+              placeholder="현재 상황, 확인받고 싶은 부분, 참고 자료를 적어주세요. 비밀번호나 인증키는 포함하지 마세요."
+            ></textarea>
+          </label>
+          <div class="amount-row">
+            <label
+              >의뢰 금액 (원)<input
+                name="amountKrw"
+                type="number"
+                required
+                min="1"
+                max="10000000"
+                step="1"
+                inputmode="numeric"
+            /></label>
+            <p id="fee-note" class="muted"></p>
+          </div>
+          <p class="muted">
+            제목과 금액은 목록에 공개됩니다. 상세 내용은 서비스의 열람 권한에
+            따라 표시됩니다.
+          </p>
+          <button>의뢰 등록</button>
+        </form>
+      </section>
+      <section class="requests">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">REVIEW BOARD</p>
+            <h2>리뷰 의뢰 둘러보기</h2>
+          </div>
+          <button id="refresh" class="secondary">새로고침</button>
+        </div>
+        <div class="board-tools">
+          <label class="search-label"
+            >제목 검색<input
+              id="search"
+              type="search"
+              placeholder="이력서, 코드, 포트폴리오…" /></label
+          ><label
+            >보기<select id="scope">
+              <option value="all">전체 의뢰</option>
+              <option value="mine">내가 참여한 의뢰</option>
+            </select></label
+          >
+        </div>
+        <p id="board-state" class="muted" role="status">
+          의뢰를 불러오고 있습니다.
+        </p>
+        <div id="request-list" class="request-list"></div>
+      </section>
+      <section id="admin" class="panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">OPERATIONS</p>
+            <h2>서비스 운영</h2>
+          </div>
+          <button id="admin-refresh" class="secondary">운영 현황 조회</button>
+        </div>
+        <p id="admin-revenue" class="muted">수익 미확인</p>
+        <div class="auth-grid">
+          <form id="payment-form">
+            <h3>입금 계좌 설정</h3>
+            <label
+              >은행명<input name="bankName" required maxlength="80" /></label
+            ><label
+              >계좌번호<input
+                name="accountNumber"
+                required
+                maxlength="80" /></label
+            ><label
+              >예금주<input
+                name="accountHolder"
+                required
+                maxlength="80" /></label
+            ><button>계좌 저장</button>
+          </form>
+          <section>
+            <h3>리뷰어 권한 관리</h3>
+            <p class="muted">사용자를 확인한 뒤 리뷰어 권한을 부여하세요.</p>
+            <div id="admin-users"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <strong>리뷰데스크</strong>
+      <p>좋은 작업이 더 나은 기회로 이어지도록.</p>
+      <small
+        >무료 시범 운영에서는 입금이 필요 없습니다. 유료 운영 시 관리자가 입금을
+        수동 확인합니다.</small
+      >
+    </footer>
+    <dialog id="request-dialog" aria-labelledby="detail-title">
+      <div class="dialog-heading">
+        <p class="eyebrow">REQUEST DETAIL</p>
+        <button id="close-dialog" class="quiet" aria-label="의뢰 상세 닫기">
+          닫기 ×
+        </button>
+      </div>
+      <h2 id="detail-title">의뢰 상세</h2>
+      <div id="detail-body"></div>
+    </dialog>
+  </body>
+</html>

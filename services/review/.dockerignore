@@ -1,0 +1,8 @@
+*
+!server.cjs
+!server.test.cjs
+!app.js
+!index.html
+!style.css
+!worker.cjs
+!worker.test.cjs

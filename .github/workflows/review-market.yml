@@ -1,0 +1,109 @@
+name: Review market private staging
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/review/**"
+      - ".github/workflows/review-market.yml"
+  workflow_dispatch:
+concurrency:
+  group: review-market-nas
+  cancel-in-progress: false
+permissions:
+  contents: read
+  packages: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.21.1'
+      - working-directory: services/review
+        run: |
+          node --test server.test.cjs worker.test.cjs
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.56.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node browser.cjs
+  stage:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build isolated service
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/review-market:$GITHUB_SHA"
+          docker build --build-arg COMMIT="$GITHUB_SHA" -t "$IMAGE" services/review
+          docker push "$IMAGE"
+          echo "REVIEW_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+      - uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.NAS_HOST }}
+          username: ${{ secrets.NAS_USER }}
+          password: ${{ secrets.NAS_SSH_PASSWORD }}
+          source: services/review/compose.yaml
+          strip_components: 2
+          target: /volume1/docker/review-market/releases/${{ github.sha }}
+      - uses: appleboy/ssh-action@v1
+        env:
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+          REGISTRY_USER: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+        with:
+          host: ${{ secrets.NAS_HOST }}
+          username: ${{ secrets.NAS_USER }}
+          password: ${{ secrets.NAS_SSH_PASSWORD }}
+          envs: GHCR_PAT,REGISTRY_USER,REVIEW_IMAGE,SHA
+          script: |
+            set -eu
+            umask 077
+            export PATH="/usr/local/bin:$PATH"
+            cd /volume1/docker/review-market
+            echo "$GHCR_PAT" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+            docker pull "$REVIEW_IMAGE"
+            # Do not replace an active service or a partially reconciled release.
+            if [ -f compose.yaml ]; then
+              existing=$(docker-compose -p review-market -f compose.yaml ps -q market)
+              test -n "$existing"
+              docker exec "$existing" node -e "const fs=require('fs'); if(fs.existsSync('/gate/active') && fs.readFileSync('/gate/active','utf8').trim())process.exit(1)"
+              test -z "$(docker-compose -p review-market -f compose.yaml --profile release ps -q worker)"
+              cp compose.yaml previous.yaml
+              cp .env previous.env
+            fi
+            touch .env
+            sed -i '/^REVIEW_IMAGE=/d' .env
+            printf '\nREVIEW_IMAGE=%s\n' "$REVIEW_IMAGE" >> .env
+            cp "releases/$SHA/compose.yaml" compose.yaml
+            ready() {
+              docker-compose -p review-market -f compose.yaml up -d --no-deps market || return 1
+              for delay in 1 2 3 4 5; do
+                sleep 3
+                body=$(curl -fsS --max-time 5 http://127.0.0.1:3310/review/health) || continue
+                echo "$body" | grep -Fq "\"commitSha\":\"$SHA\"" || continue
+                echo "$body" | grep -Fq '"published":false' && return 0
+              done
+              return 1
+            }
+            if ! ready; then
+              if [ -f previous.yaml ] && [ -f previous.env ]; then
+                cp previous.yaml compose.yaml
+                cp previous.env .env
+                unset REVIEW_IMAGE
+                docker-compose -p review-market -f compose.yaml up -d --no-deps market
+              fi
+              exit 1
+            fi
+            echo 'Loopback staging verified. Public release remains disabled.'

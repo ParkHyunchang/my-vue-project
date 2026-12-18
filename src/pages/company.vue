@@ -470,6 +470,13 @@
               처음부터 다시 요청
             </button>
           </section>
+          <CompanyDelivery
+            v-if="selected.status === 'APPROVED'"
+            :key="'delivery-' + selected.id"
+            :task="selected"
+            :disabled="busy || loading || autoRunning || !canAct"
+            @updated="load"
+          />
           <section
             v-if="!['ACTIVE', 'REVIEW'].includes(selected.status)"
             class="meeting"
@@ -648,6 +655,7 @@ import { getCompany, createTask, actOnTask } from "@/api/companyApi";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CompanyMaintenance from "@/components/company/CompanyMaintenance.vue";
+import CompanyDelivery from "@/components/company/CompanyDelivery.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
 import ReportInsights from "@/components/company/ReportInsights.vue";
