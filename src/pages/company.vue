@@ -250,7 +250,7 @@
           </header>
           <details
             :key="selected.id"
-            :open="!mobile || !completed(selected)"
+            :open="!completed(selected)"
             class="brief-info"
           >
             <summary>업무 지시 · 상세 정보</summary>
@@ -469,7 +469,10 @@
                   :task="selected"
                   :role="role.id"
                 />
-                <MarkdownView :text="reportFor(selected, role.id)" />
+                <details :open="!hasBriefing(reportFor(selected, role.id))">
+                  <summary>{{ role.label }} 보고서 원문</summary>
+                  <MarkdownView :text="reportFor(selected, role.id)" />
+                </details>
               </template>
               <p v-else>
                 등록된 결과가 없습니다.
@@ -593,6 +596,7 @@ import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
 import ReportInsights from "@/components/company/ReportInsights.vue";
+import { hasBriefing } from "@/utils/companyInsights";
 import { attentionReason, activityLog } from "@/utils/companyActivity";
 import { apiErrorMessage } from "@/utils/apiError";
 const roles = [
@@ -1065,7 +1069,7 @@ onBeforeUnmount(() => {
 </script>
 <style scoped>
 .company-page {
-  max-width: var(--page-width);
+  max-width: 1680px;
   margin: auto;
   padding: 28px 24px 60px;
   color: var(--text-primary);
@@ -1249,7 +1253,7 @@ textarea {
 }
 .workspace {
   display: grid;
-  grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.7fr);
+  grid-template-columns: clamp(250px, 22vw, 348px) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -1306,6 +1310,7 @@ textarea {
   padding: 24px;
   min-width: 0;
   scroll-margin-top: 86px;
+  container: report-area / inline-size;
 }
 .brief {
   white-space: pre-wrap;
@@ -1410,6 +1415,13 @@ textarea {
 .task-row, .task-detail {
   overflow-wrap: anywhere;
   min-width: 0;
+}
+.task-detail > header h2 {
+  margin: 6px 0 10px;
+  line-height: 1.4;
+}
+.task-detail :deep(.role-feedback), .task-detail :deep(fieldset) {
+  scroll-margin-top: 88px;
 }
 .check {
   display: flex;

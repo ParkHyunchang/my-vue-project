@@ -4,25 +4,38 @@
     aria-label="보고서 요약과 변경 비교"
   >
     <section class="report-summary">
-      <h4>{{ summary.label }}</h4>
+      <h4>{{ briefing.modern ? "핵심 요약" : "이전 보고서" }}</h4>
       <p
-        v-if="summary.label === '원문 발췌'"
+        v-if="!briefing.modern && briefing.summary"
         class="hint"
       >
-        요약이 없는 이전 보고서에서 가져온 문장입니다.
+        원문에 적힌 요약이나 결론을 발췌했습니다.
       </p>
-      <ul v-if="summary.items.length">
-        <li
-          v-for="(item, index) in summary.items"
-          :key="index"
-        >
-          {{ excerpt(item) }}
-        </li>
-      </ul>
+      <MarkdownView
+        v-if="briefing.summary"
+        :text="briefing.summary"
+      />
       <p v-else>
-        등록된 핵심 요약이 없습니다. 아래 원문을 확인하세요.
+        보고서에서 명확한 결론을 찾지 못했습니다. 아래 원문을 읽어보세요.
+        구체적인 제안이 없다면 ‘다시 제안받기’로 재검토 의견을 작성할 수 있습니다.
       </p>
     </section>
+    <div class="briefing-sections">
+      <section
+        v-if="briefing.result"
+        class="report-result"
+      >
+        <h4>업무 결과 <small v-if="!briefing.modern">· 원문 발췌</small></h4>
+        <MarkdownView :text="briefing.result" />
+      </section>
+      <section
+        v-if="briefing.recommendation"
+        class="report-recommendation"
+      >
+        <h4>추천과 근거 <small v-if="!briefing.modern">· 원문 발췌</small></h4>
+        <MarkdownView :text="briefing.recommendation" />
+      </section>
+    </div>
     <details class="report-compare">
       <summary>
         이전 회차와 비교
@@ -108,13 +121,19 @@
 /* global defineProps */
 import { computed, ref, watch } from "vue";
 import {
-  reportSummary,
+  reportBriefing,
   roleRevisions,
   compareReportLines,
 } from "@/utils/companyInsights";
-const localTime = value => Number.isFinite(Date.parse(value))
-  ? new Date(value).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Seoul" })
-  : "시각 미확인";
+import MarkdownView from "@/components/common/MarkdownView.vue";
+const localTime = (value) =>
+  Number.isFinite(Date.parse(value))
+    ? new Date(value).toLocaleString("ko-KR", {
+        dateStyle: "short",
+        timeStyle: "short",
+        timeZone: "Asia/Seoul",
+      })
+    : "시각 미확인";
 const props = defineProps({
   task: { type: Object, required: true },
   role: { type: String, required: true },
@@ -122,7 +141,7 @@ const props = defineProps({
 const report = computed(
   () => props.task.steps?.find((step) => step.role === props.role)?.report || ""
 );
-const summary = computed(() => reportSummary(report.value));
+const briefing = computed(() => reportBriefing(report.value));
 const revisions = computed(() => roleRevisions(props.task, props.role));
 const selectedKey = ref("");
 watch(
@@ -147,17 +166,47 @@ const excerpt = (value) =>
 </script>
 <style scoped>
 .report-insights {
-  margin: 16px 0;
+  margin: 0 0 16px;
   min-width: 0;
   color: var(--text-primary);
 }
 .report-summary,
+.report-result,
+.report-recommendation,
 .report-compare {
   padding: 14px;
   border: 1px solid var(--card-border);
   border-radius: var(--radius-control);
   background: var(--surface-2);
   margin: 10px 0;
+}
+.report-summary {
+  border-left: 3px solid var(--accent);
+}
+.briefing-sections > section {
+  min-width: 0;
+}
+.report-insights :deep(.md-body) {
+  font-size: 14px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.report-insights :deep(table) {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+h4 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+@media (max-width: 800px) {
+  .briefing-sections {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
 }
 h4 {
   margin: 0 0 10px;

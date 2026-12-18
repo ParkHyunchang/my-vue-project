@@ -4,67 +4,70 @@
     :data-role="activeRole"
     aria-label="역할별 결과 검토"
   >
-    <h3>역할별 결과 검토</h3>
-    <p>역할별 결과를 읽고 방향을 선택하거나 재검토 의견을 남겨주세요.</p>
-    <p
-      class="hint"
-      role="status"
-    >
-      {{ draftNotice }}
-    </p>
-    <label class="field">검토할 역할<select
-      :value="activeRole"
-      :disabled="disabled"
-      @change="selectRole($event.target.value)"
-    >
-      <option
-        v-for="step in completedSteps"
-        :key="step.role"
-        :value="step.role"
-      >
-        {{ roleLabel(step.role) }}
-      </option>
-    </select></label>
-    <ReportInsights
-      :key="activeRole"
-      :task="task"
-      :role="activeRole"
-    />
-    <details
-      :key="'original-' + activeRole"
-      class="original"
-    >
-      <summary>{{ roleLabel(activeRole) }} 보고서 원문</summary>
-      <small class="hint">제공자 {{ completedSteps.find(step => step.role === activeRole)?.provider || "확인 필요" }}</small>
-      <div
-        ref="reportElement"
-        class="report"
-        @mouseup="captureQuote"
-        @keyup="captureQuote"
-        @touchend="captureQuote"
-      >
-        <MarkdownView :text="report" />
-      </div>
-      <button
-        type="button"
-        class="secondary"
+    <div class="report-heading">
+      <h3>{{ roleLabel(activeRole) }}부 업무 보고</h3>
+      <label class="field">검토할 역할<select
+        :value="activeRole"
         :disabled="disabled"
-        @click="captureQuote"
+        @change="selectRole($event.target.value)"
       >
-        원문에서 선택한 텍스트 인용
-      </button>
-      <p class="hint">
-        원문에서 텍스트를 선택하면 인용할 수 있습니다. 모바일에서는 길게 눌러
-        선택한 후 버튼을 누르세요.
-      </p>
-    </details>
+        <option
+          v-for="step in completedSteps"
+          :key="step.role"
+          :value="step.role"
+        >
+          {{ roleLabel(step.role) }}
+        </option>
+      </select></label>
+    </div>
+    <div class="reading">
+      <ReportInsights
+        :key="activeRole"
+        :task="task"
+        :role="activeRole"
+      />
+      <details
+        :key="'original-' + activeRole"
+        class="original"
+        :open="!hasBriefing(report)"
+      >
+        <summary>{{ roleLabel(activeRole) }} 보고서 원문</summary>
+        <small class="hint">제공자 {{ completedSteps.find(step => step.role === activeRole)?.provider || "확인 필요" }}</small>
+        <div
+          ref="reportElement"
+          class="report"
+          @mouseup="captureQuote"
+          @keyup="captureQuote"
+          @touchend="captureQuote"
+        >
+          <MarkdownView :text="report" />
+        </div>
+        <button
+          type="button"
+          class="secondary"
+          :disabled="disabled"
+          @click="captureQuote"
+        >
+          원문에서 선택한 텍스트 인용
+        </button>
+        <p class="hint">
+          원문에서 텍스트를 선택하면 인용할 수 있습니다. 모바일에서는 길게 눌러
+          선택한 후 버튼을 누르세요.
+        </p>
+      </details>
+    </div>
     <fieldset :disabled="disabled">
-      <legend>진행할 방향</legend>
+      <legend>대표 결정 사항</legend>
+      <p class="decision-question">
+        {{ decision.question || (options.length ? "어떤 방향으로 진행할까요?" : "이 보고서에는 결정할 사항이 명시되지 않았습니다.") }}
+      </p>
       <p class="hint">
         {{
           options.length
-            ? "보고서에 명시된 선택안입니다. 카드 하나를 누르거나 직접 입력하세요."
-            : "명시된 선택안이 없습니다. 원하는 방향을 직접 입력하거나 의견을 남겨주세요."
+            ? "한 가지를 선택한 뒤 아래에서 방향을 확정하세요."
+            : decision.optional
+              ? "회신 없이 다음 단계로 진행할 수 있습니다."
+              : "무엇을 결정해야 할지 불분명하면 다시 제안받기를 눌러 재검토를 요청하세요."
         }}
       </p>
       <label
@@ -77,8 +80,13 @@
         :name="radioName"
         :value="String(index)"
       ><span class="card-body">
-        <strong v-if="optionTitle(option)">{{ optionTitle(option) }}</strong>
-        <span>{{ option.replace(optionPrefix, "") }}</span>
+        <strong>{{ optionTitle(option) }}
+          <span
+            v-if="recommended.test(option)"
+            class="recommended-tag"
+          >{{ roleLabel(activeRole) }}부 추천</span>
+        </strong>
+        <span>{{ option.replace(optionPrefix, "").replace(recommended, "") }}</span>
       </span></label>
       <label class="choice"><input
         v-model="selected"
@@ -108,10 +116,18 @@
           인용 지우기
         </button>
       </div>
+      <button
+        type="button"
+        class="secondary retry"
+        @click="requestAlternative"
+      >
+        다시 제안받기
+      </button>
       <label class="field">자유 의견 · 재검토 요청<textarea
+        ref="opinionInput"
         v-model="opinion"
         maxlength="3000"
-        rows="4"
+        rows="3"
         placeholder="추가할 조건, 반대 의견 또는 수정이 필요한 부분을 적어주세요."
       />
       </label>
@@ -129,20 +145,16 @@
       >
         {{ message }}
       </p>
-      <div class="effects">
-        <p>
-          <strong>역할 재검토:</strong> 선택한 역할부터 후속 역할의 현재 결과를
-          초기화하고 다시 검토합니다.
-        </p>
-        <p>
-          <strong>방향 선택:</strong> 선택한 역할의 결과는 유지하고 후속 역할
-          결과만 초기화합니다. 마지막 역할이면 대표 검토 상태를 유지합니다.
-        </p>
-        <p>
-          이전 결과는 이력에 보존됩니다. 의견을 전달해도 AI 실행·개발·배포가
-          자동으로 시작되지는 않습니다.
-        </p>
-      </div>
+      <p
+        class="hint"
+        role="status"
+      >
+        {{ draftNotice }}
+      </p>
+      <p class="effects">
+        재검토하면 {{ roleLabel(activeRole) }}부부터, 방향을 확정하면 후속 단계부터 다시 진행합니다.
+        이전 결과는 보관되며 AI 실행은 별도입니다.
+      </p>
       <div class="actions">
         <button
           type="button"
@@ -167,7 +179,8 @@
 import { computed, ref, watch } from "vue";
 import MarkdownView from "@/components/common/MarkdownView.vue";
 import ReportInsights from "./ReportInsights.vue";
-import { reportChoices } from "@/utils/companyActivity";
+import { decisionOf } from "@/utils/companyActivity";
+import { hasBriefing } from "@/utils/companyInsights";
 const props = defineProps({
   task: { type: Object, required: true },
   disabled: Boolean,
@@ -287,7 +300,34 @@ const radioName = computed(
 );
 const optionPrefix = /^(선택안\s*\d+)\s*\|\s*(?=\S)/;
 const optionTitle = (option) => option.match(optionPrefix)?.[1];
-const options = computed(() => reportChoices(report.value));
+const recommended = /\s*\[추천\]\s*$/;
+const decision = computed(() => decisionOf(report.value));
+const options = computed(() => decision.value.options);
+const opinionInput = ref(null);
+function requestAlternative() {
+  if (props.disabled) return;
+  const focus = {
+    PLANNING: "각 대안의 대상, 비용, 기대 효과와 위험을 비교하고 가장 적합한 안을 추천해 주세요.",
+    DESIGN: "화면별 배치와 실제 사용 흐름을 PC와 모바일로 나누고 차이를 설명해 주세요.",
+    DEVELOPMENT: "구현 방법별 작업 범위, 의존성, 위험과 검증 방법을 비교해 주세요.",
+    VERIFICATION: "발견한 문제와 근거, 미확인 항목, 수정 우선순위와 승인 가능 여부를 구분해 주세요.",
+  }[activeRole.value];
+  const text = "기존 지시를 바탕으로 실제 결과와 새로운 대안을 제시해 주세요. " + focus +
+    " 제가 결정할 질문과 구체적인 선택지, 추천 이유를 명시해 주세요.";
+  if (selected.value && !window.confirm("선택해 둔 방향을 해제하고 재검토 의견을 작성할까요?")) return;
+  if (!opinion.value.includes(text)) {
+    const combined = [opinion.value, text].filter(Boolean).join("\n");
+    if (combined.length + quote.value.length + 20 > 3000) {
+      message.value = "입력한 내용을 줄인 뒤 다시 시도하세요.";
+      return;
+    }
+    opinion.value = combined;
+  }
+  selected.value = "";
+  manual.value = "";
+  message.value = "의견을 확인한 뒤 재검토 요청을 눌러주세요. 아직 전송하지 않았습니다.";
+  opinionInput.value?.focus();
+}
 const direction = computed(() =>
   selected.value === "manual"
     ? manual.value.trim()
@@ -368,15 +408,29 @@ function submit(action) {
 <style scoped>
 .planning-reply {
   margin: 20px 0;
-  padding: 20px;
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-card);
-  background: var(--surface);
+  padding: 0;
   color: var(--text-primary);
 }
+.report-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.report-heading .field {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.report-heading select { width: auto; }
+.reading { min-width: 0; }
 h3 {
-  font-size: 18px;
-  margin: 0 0 10px;
+  font-size: 20px;
+  margin: 0;
 }
 p {
   font-size: 13px;
@@ -410,16 +464,37 @@ summary {
   overflow-x: auto;
 }
 fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-card);
+  padding: 12px 18px 18px;
+  margin: 12px 0 0;
   min-width: 0;
+  align-self: start;
 }
 legend {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
-  margin: 14px 0 8px;
+  padding: 0 6px;
+  color: var(--accent);
 }
+.decision-question {
+  margin: 0 0 6px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.5;
+  word-break: keep-all;
+}
+.recommended-tag {
+  display: inline-block;
+  border-radius: 6px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  padding: 3px 8px;
+  margin-left: 6px;
+  font-size: 12px;
+}
+button.retry { width: 100%; color: var(--accent); }
 .choice {
   position: relative;
   display: block;
@@ -528,6 +603,16 @@ blockquote {
   gap: 10px;
   flex-wrap: wrap;
 }
+.actions button { flex: 1 1 auto; }
+@container report-area (min-width: 850px) {
+  .planning-reply {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(330px, 35%);
+    column-gap: 24px;
+  }
+  .report-heading { grid-column: 1 / -1; }
+  fieldset { margin-top: 0; }
+}
 button {
   min-height: 44px;
   padding: 10px 16px;
@@ -554,9 +639,12 @@ textarea:focus-visible {
   outline-offset: 3px;
 }
 @media (max-width: 800px) {
-  .planning-reply {
-    padding: 14px;
-  }
+  .report-heading h3 { font-size: 17px; }
+  .report-heading .field { font-size: 12px; gap: 4px; }
+  .report-heading select { padding: 8px; }
+  fieldset { padding: 10px 12px 14px; }
+  .decision-question { font-size: 16px; }
+  textarea, .field input { font-size: 16px; }
   .actions {
     flex-direction: column;
   }

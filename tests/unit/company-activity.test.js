@@ -1,4 +1,16 @@
-import { reportChoices, attentionReason, activityLog } from "@/utils/companyActivity";
+import { reportChoices, attentionReason, activityLog, decisionOf } from "@/utils/companyActivity";
+
+test("decision choices only come from the decision section when present", () => {
+  const data = decisionOf("## 업무 결과\n선택안 1 | 예전 예시\n## 대표 결정 사항\n어느 안을 택할까요?\n선택안 1 | 첫 안 [추천]\n선택안 2 | 다른 안");
+  expect(data.question).toBe("어느 안을 택할까요?");
+  expect(data.options).toEqual(["선택안 1 | 첫 안 [추천]", "선택안 2 | 다른 안"]);
+});
+
+test("optional decisions require no response even if the body quotes choices", () => {
+  const text = "선택안 1 | 예시\n## 대표 결정 사항\n결정 불필요 — 바로 검증하세요.";
+  expect(decisionOf(text).optional).toBe(true);
+  expect(attentionReason({status: "ACTIVE", steps: [{report: text}]})).toBe("");
+});
 
 const report = "## 결론\n1. 일반 항목\n~~~\n선택안 9 | 예시\n~~~\n선택안 1 | 요금제 A\n| 선택안 2 | 요금제 B |";
 const task = { status: "ACTIVE", steps: [{role:"PLANNING", report}] };

@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const { fixture } = require('./menus-review.cjs');
 const origin='http://127.0.0.1:13100';
+function syntheticReport(role,revised){
+  const planning=role==='PLANNING';
+  return `## 핵심 요약\n- ${planning?'소규모 검증 후 기능 확장을 결정합니다.':role+' 역할 검토를 완료했습니다.'}\n## 업무 결과\n${planning?(revised?'수정 비용 가정: 고객 5명으로 검증합니다.':'기존 비용 가정: 고객 50명으로 검증합니다.'):role+' 실제 검토 결과: 다음 역할에 전달할 범위를 확인했습니다.'}\n### 시장 현황\n일반 설명 제목은 선택안이 아닙니다.\n## 추천과 근거\n${role} 추천: 작은 범위의 검증이 비용과 불확실성을 줄입니다.\n## 대표 결정 사항\n${planning?'어떤 범위로 초기 검증을 진행할까요?\n선택안 1 | 작은 범위로 먼저 검증 [추천]\n선택안 2 | 매달 운영 비용을 먼저 계산하고 실제로 서비스를 이용할 고객을 모집한 다음 기능을 확장하는 방향으로 검증':'결정 불필요 — 기존에 선택한 방향으로 다음 검토를 진행합니다.'}`;
+}
 async function review(browser,width,role) {
   const page=await browser.newPage({ viewport:{width,height:860}, hasTouch:width<600, serviceWorkers:'block' });
   page.setDefaultTimeout(12000);
@@ -52,7 +56,7 @@ async function review(browser,width,role) {
           assert.ok(['RUN','CODEX_RESULT'].includes(body.action));
           const step=t.steps.find(s=>!s.report);
           assert.ok(step);
-          step.report=body.text||(step.role==='PLANNING'?`## 핵심 요약\n- 소규모 검증 후 기능 확장을 결정합니다.\n# 기획 검토 보고서\n## 시장 현황\n일반 설명 제목은 선택안이 아닙니다.\n${t.history.length?'수정 비용 가정: 고객 5명으로 검증합니다.':'기존 비용 가정: 고객 50명으로 검증합니다.'}\n선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 매달 운영 비용을 먼저 계산하고 실제로 서비스를 이용할 고객을 모집한 다음 기능을 확장하는 방향으로 검증\n## 결론\n추가 검토가 필요합니다.`:'합성 검토 결과입니다.');
+          step.report=body.text||syntheticReport(step.role,t.history.length>0);
           step.provider=body.text?'CODEX_USER_SUBMITTED':'SYNTHETIC';
           if(!body.text)data.used++;
           if(t.steps.every(s=>s.report))t.status='REVIEW';
@@ -83,6 +87,9 @@ async function review(browser,width,role) {
     assert.equal(page.url(),origin+'/#/company');
     const click=name=>page.getByRole('button',{name,exact:true}).click();
     const mobile=width<600;
+    const capture=async(name,locator)=>{
+      if(process.env.REVIEW_CAPTURE)await locator.screenshot({path:`${process.env.REVIEW_CAPTURE}-${width}-${name}.png`,style:'.detail-nav,.step-bar{visibility:hidden}'});
+    };
     const detailVisible=async()=>{
       await page.locator('.task-detail').waitFor();
       assert.equal(await page.locator('.task-list').isVisible(),!mobile);
@@ -120,9 +127,14 @@ async function review(browser,width,role) {
     assert.equal(await page.locator('.task-row .attention-badge').count(),1);
     await click('대표 확인 필요');
     assert.equal(await page.locator('.task-row').count(),1);
+    await capture('list',page.locator('.task-list'));
     await click('업무 현황');
     await page.locator('.task-row').filter({hasText:'모바일 업무 화면 개선'}).click();
     await detailVisible();
+    const beforeReproposal=actions.length;
+    await planning.getByRole('button',{name:'다시 제안받기',exact:true}).click();
+    assert.ok((await planning.locator('textarea').inputValue()).trim().length>0);
+    assert.equal(actions.length,beforeReproposal,'requesting alternatives only prepares an opinion');
     await planning.locator('textarea').fill('비용 가정을 다시 검토하고 작은 범위부터 제안해 주세요.');
     if(mobile){
       await page.reload({waitUntil:'networkidle',timeout:45000});
@@ -144,6 +156,14 @@ async function review(browser,width,role) {
     const insights=planning.locator('.report-insights');
     await insights.locator('.report-summary').waitFor();
     assert.ok((await insights.locator('.report-summary').innerText()).includes('소규모 검증 후 기능 확장을 결정합니다.'));
+    assert.ok((await insights.locator('.report-result').innerText()).includes('수정 비용 가정: 고객 5명'));
+    assert.ok((await insights.locator('.report-recommendation').innerText()).includes('작은 범위의 검증이 비용과 불확실성을 줄입니다.'));
+    assert.equal(await planning.locator('.original').evaluate(node=>node.open),false);
+    assert.ok((await planning.locator('.decision-question').innerText()).includes('어떤 범위로 초기 검증'));
+    assert.equal(await planning.locator('.recommended-tag').count(),1);
+    assert.ok(await planning.locator('.report-summary,.report-result,.report-recommendation,fieldset').evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth)));
+    await capture('report',insights);
+    await capture('decision',planning.locator('fieldset'));
     const compare=insights.locator('.report-compare');
     await compare.waitFor();
     if(await compare.evaluate(node=>node.tagName==='DETAILS' && !node.open))await compare.locator('summary').click();
@@ -263,6 +283,14 @@ async function review(browser,width,role) {
     assert.equal(data.tasks[0].id,8);
     assert.equal(data.tasks[0].status,'REVIEW');
     assert.ok(data.tasks[0].steps.every(s=>s.report));
+    for(const step of data.tasks[0].steps){
+      for(const heading of ['## 핵심 요약','## 업무 결과','## 추천과 근거','## 대표 결정 사항'])assert.ok(step.report.includes(heading));
+      await page.locator('.role-feedback select').selectOption(step.role);
+      const report=page.locator('.role-feedback .report-insights');
+      assert.ok(await report.locator('.report-result').isVisible());
+      assert.ok((await report.locator('.report-recommendation').innerText()).includes(step.role+' 추천'));
+      if(step.role!=='PLANNING')assert.equal(await page.locator('.role-feedback .choice').filter({hasText:/선택안 \d/}).count(),0);
+    }
     assert.deepEqual(actions.slice(-4),['RUN','RUN','RUN','RUN']);
     page.once('dialog',dialog=>dialog.accept());
     await click('업무 취소');
@@ -287,6 +315,15 @@ async function review(browser,width,role) {
     await page.locator('.task-activity').getByText('업무 활동 이력',{exact:false}).first().click();
     assert.equal(await page.locator('.task-activity .activity-entry').count(),2);
     assert.equal(await page.locator('.task-activity .activity-entry').filter({hasText:'실행 실패'}).count(),1);
+    data.tasks.unshift({id:100,title:'예전 체크리스트 보고서',brief:'공통 형식 도입 이전 자료',status:'ACTIVE',version:0,history:[],activities:[],createdAt:new Date(),updatedAt:new Date(),steps:['PLANNING','DESIGN','DEVELOPMENT','VERIFICATION'].map(role=>({role,report:role==='PLANNING'?'# 검토 체크리스트\n- [ ] 대상 사용자 확인\n- [ ] 비용 자료 확인':'',provider:'SYNTHETIC_LEGACY'}))});
+    await page.reload({waitUntil:'networkidle',timeout:45000});
+    await backToList();
+    await click('업무 현황');
+    await page.locator('.task-row').filter({hasText:'예전 체크리스트 보고서'}).click();
+    await detailVisible();
+    assert.equal(await page.locator('.role-feedback .original').evaluate(node=>node.open),true);
+    assert.ok((await page.locator('.role-feedback .original').innerText()).includes('대상 사용자 확인'));
+    assert.equal(await page.locator('.role-feedback .choice').filter({hasText:/선택안 \d/}).count(),0);
     if(process.env.COMPANY_CAPTURE) await page.screenshot({path:'.team47-'+width+'.png'});
     assert.deepEqual(errors,[]);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
