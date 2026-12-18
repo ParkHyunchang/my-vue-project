@@ -417,7 +417,8 @@
             <template v-if="nextRole(selected) === 'DEVELOPMENT'">
               <p>
                 개발 AI 실행은 분석 보고서를 생성하며 파일 변경이나 코드 실행을
-                수행하지 않습니다. 실제 개발 결과는 아래에서 검토 후 등록하세요.
+                수행하지 않습니다. 웹 도구는 보고서 검토와 업무 승인을 마친 뒤
+                ‘자동 개발’에서 공개할 수 있습니다. 별도로 개발한 결과가 있다면 아래에 등록하세요.
               </p>
               <CodexBridge
                 :key="selected.id + ':' + selected.version"
@@ -493,7 +494,7 @@
               v-if="selected.status === 'APPROVED'"
               class="maintenance-link"
             >
-              <strong>승인 후 유지보수</strong>
+              <strong>승인 후 유지보수 · 보고서 점검</strong>
               <p>검증 기록과 개발 결과 등록 여부를 매시간 점검합니다. 승인한 결과를 유지하면서 수정할 내용을 새 업무로 보낼 수 있습니다.</p>
               <p
                 v-if="maintenance?.countFor(selected.id)"

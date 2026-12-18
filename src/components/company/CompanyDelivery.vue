@@ -6,9 +6,9 @@
     <header>
       <div>
         <p class="eyebrow">
-          승인 후 실행
+          리뷰데스크 본체 전용
         </p>
-        <h3>개발 및 출시</h3>
+        <h3>리뷰데스크 출시 관리</h3>
       </div>
       <button
         class="secondary"
@@ -19,8 +19,8 @@
       </button>
     </header>
     <p class="delivery-task">
-      <strong>{{ task.title }}</strong> 업무만 대상으로 합니다. 보고서 승인과
-      실제 개발·공개 승인은 별개입니다.
+      <strong>{{ task.title }}</strong> 업무의 리뷰데스크 본체 출시 기록입니다.
+      새 도구를 만들거나 수정할 때는 위의 자동 개발을 이용하세요.
     </p>
     <p
       v-if="error"
