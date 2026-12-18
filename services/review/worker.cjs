@@ -25,6 +25,7 @@ function settings(env) {
     commitSha: env.REVIEW_COMMIT,
     token: env.COMPANY_WORKER_TOKEN,
     stats: env.REVIEW_STATS_TOKEN,
+    localStats: env.REVIEW_LOCAL_STATS === "true",
   };
 }
 async function request(url, token, body) {
@@ -114,7 +115,7 @@ function runner(
       await progress(
         task,
         "DEPLOYING",
-        "검증한 버전을 공개하고 외부 접속을 확인합니다.",
+        "검증한 버전을 공개하고 HTTPS 접속을 확인합니다.",
         {
           commitSha,
           testSummary: "서버 자동 테스트와 화면 스크립트 문법 검사 통과",
@@ -138,7 +139,7 @@ function runner(
         return await progress(
           task,
           "LIVE",
-          "외부 HTTPS 접속과 로그인 상태 API 확인 완료",
+          "NAS에서 HTTPS 접속과 로그인 상태 API 확인 완료",
           { commitSha, siteUrl, health: "OK" }
         );
       } catch {
@@ -153,7 +154,7 @@ function runner(
         health: "ERROR",
       });
     let evidence = { health: "OK" },
-      message = "외부 서비스와 세션 API 정상";
+      message = "NAS에서 HTTPS 화면과 세션 API 정상 확인";
     try {
       await probe(true);
     } catch {
@@ -166,7 +167,9 @@ function runner(
     }
     try {
       const data = await call(
-        "http://market:3300/review/internal/stats",
+        config.localStats
+          ? "http://127.0.0.1:3310/review/internal/stats"
+          : "http://market:3300/review/internal/stats",
         stats
       );
       if (!Number.isSafeInteger(data?.revenueKrw) || data.revenueKrw < 0)

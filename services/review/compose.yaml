@@ -24,6 +24,9 @@ services:
       REVIEW_PAID_ENABLED: "false"
   worker:
     <<: *common
+    network_mode: host
+    extra_hosts:
+      - "hyunchang.synology.me:127.0.0.1"
     profiles: [release]
     command: ["node", "worker.cjs"]
     healthcheck:
@@ -34,6 +37,7 @@ services:
     environment:
       REVIEW_ORIGIN: ${REVIEW_ORIGIN:-https://hyunchang.synology.me:3311}
       COMPANY_ORIGIN: https://hyunchang.synology.me:3101
+      REVIEW_LOCAL_STATS: "true"
       COMPANY_WORKER_TOKEN: ${COMPANY_WORKER_TOKEN:-}
       REVIEW_STATS_TOKEN: ${REVIEW_STATS_TOKEN:-}
 volumes:

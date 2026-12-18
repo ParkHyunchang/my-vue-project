@@ -11,6 +11,7 @@ const env = {
 };
 const config = settings(env);
 function fixture({
+  localStats = false,
   live = false,
   valid = true,
   failTest = false,
@@ -24,7 +25,7 @@ function fixture({
     siteUrl: config.siteUrl,
     commitSha: config.commitSha,
   };
-  const tick = runner(config, {
+  const tick = runner({ ...config, localStats }, {
     publish(v) {
       writes.push(v);
     },
@@ -40,7 +41,7 @@ function fixture({
         progress.push(body);
         return {};
       }
-      if (url === "http://market:3300/review/internal/stats") {
+      if (url === (localStats ? "http://127.0.0.1:3310/review/internal/stats" : "http://market:3300/review/internal/stats")) {
         assert.equal(token, config.stats);
         return { revenueKrw: 0 };
       }
@@ -92,6 +93,12 @@ test("failed validation blocks opening and failed public checks close the gate",
 test("monitor reports zero and never deploys", async () => {
   const f = fixture({ live: true });
   assert.equal(await f.tick(), 300000);
+  assert.equal(f.progress.at(-1).revenueKrw, 0);
+  assert.deepEqual(f.writes, []);
+});
+test("NAS loopback statistics use only the private port", async () => {
+  const f = fixture({ live: true, localStats: true });
+  await f.tick();
   assert.equal(f.progress.at(-1).revenueKrw, 0);
   assert.deepEqual(f.writes, []);
 });
