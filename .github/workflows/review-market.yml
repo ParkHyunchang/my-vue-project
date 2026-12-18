@@ -14,7 +14,7 @@ permissions:
   packages: write
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -24,16 +24,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.21.1'
-      - working-directory: services/review
+      - name: Verify server and release gates
+        working-directory: services/review
+        run: node --test server.test.cjs worker.test.cjs
+      - name: Verify desktop and mobile journeys
+        working-directory: services/review
         run: |
-          node --test server.test.cjs worker.test.cjs
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.56.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" node browser.cjs
   stage:
     if: github.ref == 'refs/heads/main'
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
