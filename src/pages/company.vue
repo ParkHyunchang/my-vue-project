@@ -114,6 +114,17 @@
       :tasks="tasks"
       @draft="useDraft"
     />
+    <button
+      v-show="!mobileDetail"
+      class="attention-filter secondary"
+      aria-label="대표 확인 필요"
+      :aria-pressed="view === 'attention'"
+      :disabled="busy || autoRunning || loading"
+      @click="canLeaveDetail() && changeView(view === 'attention' ? 'tasks' : 'attention')"
+    >
+      <span>대표 확인 필요 <strong>{{ attentionCount }}</strong></span>
+      <small>{{ view === 'attention' ? '전체 보기' : '방향 선택 · 실패 · 승인' }}</small>
+    </button>
     <nav
       v-show="!mobileDetail"
       class="view-tabs"
@@ -131,7 +142,7 @@
       </button>
     </nav>
     <section
-      v-show="!mobileDetail && !['approvals', 'done'].includes(view)"
+      v-show="!mobileDetail && !['approvals', 'done', 'attention'].includes(view)"
       class="organization"
       aria-label="부서별 업무 필터"
     >
@@ -178,7 +189,7 @@
       >
         <h2>
           {{
-            views.find(item => item.id === view)?.label
+            view === 'attention' ? '대표 확인 필요' : views.find(item => item.id === view)?.label
           }}
           <small>{{ filtered.length }}</small>
         </h2>
@@ -204,7 +215,17 @@
           :aria-pressed="!mobile && selectedId === task.id"
           @click="select(task.id)"
         >
-          <span class="task-top"><span class="badge">{{ statusLabel(task.status) }}</span><small>{{ time(task.updatedAt) }}</small></span><strong>{{ task.title }}</strong><span class="task-brief">{{ task.brief }}</span><span class="progress-label">{{ completed(task) }} / {{ (task.steps || []).length }} 역할 완료 ·
+          <span class="task-top">
+            <span
+              v-if="attention.get(task.id)"
+              class="attention-badge"
+            >대표 확인 필요 · {{ attention.get(task.id) }}</span>
+            <span
+              v-else
+              class="badge"
+            >{{ statusLabel(task.status) }}</span>
+            <small>{{ time(task.updatedAt) }}</small>
+          </span><strong>{{ task.title }}</strong><span class="task-brief">{{ task.brief }}</span><span class="progress-label">{{ completed(task) }} / {{ (task.steps || []).length }} 역할 완료 ·
             {{ nextRole(task) ? roleLabel(nextRole(task)) : statusLabel(task.status) }}</span>
         </button>
       </section>
@@ -220,6 +241,12 @@
             <span class="eyebrow">PROJECT BRIEF</span>
             <h2>{{ selected.title }}</h2>
             <span class="badge">{{ statusLabel(selected.status) }}</span>
+            <span
+              v-if="attention.get(selected.id)"
+              class="attention-badge"
+            >
+              대표 확인 필요 · {{ attention.get(selected.id) }}
+            </span>
           </header>
           <details
             :key="selected.id"
@@ -436,7 +463,13 @@
                 <small>제공자
                   {{
                     stepFor(selected, role.id)?.provider || "확인 필요"
-                  }}</small><MarkdownView :text="reportFor(selected, role.id)" />
+                  }}</small>
+                <ReportInsights
+                  :key="selected.id + ':' + role.id"
+                  :task="selected"
+                  :role="role.id"
+                />
+                <MarkdownView :text="reportFor(selected, role.id)" />
               </template>
               <p v-else>
                 등록된 결과가 없습니다.
@@ -444,12 +477,46 @@
             </details>
           </section>
           <details
+            :key="'activity-' + selected.id"
+            class="task-activity"
+          >
+            <summary>업무 활동 이력 <span>{{ activities.length }}건</span></summary>
+            <p>최신순 · 한국 시간 기준. 최근 200개 활동과 보관된 수정 회차를 표시합니다.</p>
+            <p v-if="!activities.length">
+              기록된 활동이 없습니다.
+            </p>
+            <ol v-else>
+              <li
+                v-for="(event, index) in activities"
+                :key="index"
+                class="activity-entry"
+              >
+                <div>
+                  <strong :class="{ error: event.action === 'RUN_FAILED' }">
+                    {{ event.role ? roleLabel(event.role) + ' · ' : '' }}{{ eventLabels[event.action] || "업무 변경" }}
+                  </strong>
+                  <time>{{ fullTime(event.recordedAt) }}</time>
+                </div>
+                <button
+                  v-if="event.revision && selected.history?.some(entry => entry.revision === event.revision)"
+                  class="secondary"
+                  @click="openRevision(event.revision)"
+                >
+                  {{ event.revision }}회차 보기
+                </button>
+              </li>
+            </ol>
+          </details>
+          <details
             v-if="selected.history?.length"
+            :key="'history-' + selected.id"
             class="history"
           >
             <summary>이전 수정 회차 · {{ selected.history.length }}개</summary>
             <article
               v-for="(entry, index) in selected.history"
+              :data-revision="entry.revision"
+              tabindex="-1"
               :key="entry.revision ?? index"
             >
               <h3>{{ entry.revision }}회차 · {{ time(entry.recordedAt) }}</h3>
@@ -525,6 +592,8 @@ import MarkdownView from "@/components/common/MarkdownView.vue";
 import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
+import ReportInsights from "@/components/company/ReportInsights.vue";
+import { attentionReason, activityLog } from "@/utils/companyActivity";
 import { apiErrorMessage } from "@/utils/apiError";
 const roles = [
   { id: "PLANNING", label: "기획부" },
@@ -659,6 +728,26 @@ const statusLabel = (status) =>
     CANCELLED: "취소됨",
   }[status] || "상태 확인 필요");
 const count = (status) => tasks.value.filter((t) => t.status === status).length;
+const attention = computed(() => new Map(tasks.value.map(task => [task.id, attentionReason(task)])));
+const attentionCount = computed(() => [...attention.value.values()].filter(Boolean).length);
+const activities = computed(() => selected.value ? activityLog(selected.value) : []);
+const eventLabels = {
+  CREATE: "업무 등록", RUN: "AI 보고서 작성", RUN_FAILED: "실행 실패",
+  CODEX_RESULT: "개발 결과 등록", REWORK: "재검토 요청", DECIDE: "방향 확정",
+  REVISE: "전체 재작업 요청", APPROVE: "업무 승인", CANCEL: "업무 취소",
+  SNAPSHOT: "이전 결과 보관",
+};
+const fullTime = value => value && Number.isFinite(Date.parse(value))
+  ? new Date(value).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Seoul" })
+  : "시각 미확인";
+function openRevision(number) {
+  const history = detail.value?.querySelector(".history");
+  if (!history) return;
+  history.open = true;
+  const entry = history.querySelector(`[data-revision="${number}"]`);
+  entry?.focus({ preventScroll: true });
+  entry?.scrollIntoView({block:"start"});
+}
 const time = (value) =>
   value && !Number.isNaN(Date.parse(value))
     ? new Date(value).toLocaleString("ko-KR", {
@@ -673,6 +762,7 @@ const filtered = computed(() =>
   tasks.value.filter(
     (task) =>
       (view.value !== "approvals" || task.status === "REVIEW") &&
+      (view.value !== "attention" || attention.value.get(task.id)) &&
       (view.value !== "active" || task.status === "ACTIVE") &&
       (view.value !== "done" || task.status === "APPROVED") &&
       (department.value === "ALL" || nextRole(task) === department.value) &&
@@ -862,6 +952,7 @@ async function act(action, text, automatic = false, role) {
       }
       if (!mobile.value && updated && (
         (view.value === "approvals" && updated.status !== "REVIEW") ||
+        (view.value === "attention" && !attentionReason(updated)) ||
         (view.value === "active" && updated.status !== "ACTIVE") ||
         (department.value !== "ALL" && nextRole(updated) !== department.value) ||
         query.value.trim()
@@ -1279,6 +1370,43 @@ textarea {
   background: var(--accent);
   color: var(--text-on-accent);
 }
+.attention-filter {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+}
+.attention-filter strong { color: var(--accent); margin-left: 4px; }
+.attention-filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-dim); }
+.attention-badge {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.task-activity { border-block: 1px solid var(--card-border); }
+.task-activity ol { list-style: none; padding: 0; margin: 0; }
+.activity-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-top: 1px solid var(--card-border);
+  padding: 12px 0;
+  font-size: 14px;
+}
+.activity-entry time { display: block; margin-top: 4px; font-size: 12px; color: var(--text-secondary); }
+.history article { scroll-margin-top: 140px; }
+.history article:focus { outline: 1px solid var(--accent); }
+.history article p { white-space: pre-wrap; }
 .task-row, .task-detail {
   overflow-wrap: anywhere;
   min-width: 0;

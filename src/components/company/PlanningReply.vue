@@ -25,10 +25,14 @@
         {{ roleLabel(step.role) }}
       </option>
     </select></label>
+    <ReportInsights
+      :key="activeRole"
+      :task="task"
+      :role="activeRole"
+    />
     <details
-      ref="original"
+      :key="'original-' + activeRole"
       class="original"
-      open
     >
       <summary>{{ roleLabel(activeRole) }} 보고서 원문</summary>
       <small class="hint">제공자 {{ completedSteps.find(step => step.role === activeRole)?.provider || "확인 필요" }}</small>
@@ -162,6 +166,8 @@
 /* global defineProps, defineEmits, defineExpose */
 import { computed, ref, watch } from "vue";
 import MarkdownView from "@/components/common/MarkdownView.vue";
+import ReportInsights from "./ReportInsights.vue";
+import { reportChoices } from "@/utils/companyActivity";
 const props = defineProps({
   task: { type: Object, required: true },
   disabled: Boolean,
@@ -267,49 +273,21 @@ const report = computed(
     completedSteps.value.find((step) => step.role === activeRole.value)
       ?.report || ""
 );
-const original = ref(null);
 function selectRole(role) {
   if (props.disabled || !completedSteps.value.some(step => step.role === role)) return;
   saveDraft();
   activeRole.value = role;
   restoreRole();
   saveDraft();
-  if (original.value) original.value.open = true;
 }
 defineExpose({ selectRole });
 const radioName = computed(
   () =>
     `planning-direction-${props.task.id}-${props.task.version}-${activeRole.value}`
 );
-const plain = (text) =>
-  text
-    .replace(/\*\*|__/g, "")
-    .replace(/`/g, "")
-    .trim();
 const optionPrefix = /^(선택안\s*\d+)\s*\|\s*(?=\S)/;
 const optionTitle = (option) => option.match(optionPrefix)?.[1];
-const options = computed(() => {
-  const lines = report.value.split(/\r?\n/);
-  const candidates = [];
-  let code = false;
-  for (const raw of lines) {
-    if (/^\s*(```|~~~)/.test(raw)) {
-      code = !code;
-      continue;
-    }
-    if (code) continue;
-    const line = plain(
-      raw.replace(/^\s*(?:[-*]\s+|#{1,6}\s+|\d+[.)]\s+)?/, "")
-    );
-    if (/^선택안\s*\d+\s*\|\s*\S/.test(line)) candidates.push(line);
-    else if (/^\|.+\|$/.test(line) && !/^\|[\s:|-]+\|$/.test(line)) {
-      const cells = line.slice(1, -1).split("|").map(plain).filter(Boolean);
-      if (cells.length && /^선택안\s*\d+$/.test(cells[0]) && cells.length > 1)
-        candidates.push(cells[0] + " | " + cells.slice(1).join(" · "));
-    }
-  }
-  return [...new Set(candidates)].filter(Boolean);
-});
+const options = computed(() => reportChoices(report.value));
 const direction = computed(() =>
   selected.value === "manual"
     ? manual.value.trim()
