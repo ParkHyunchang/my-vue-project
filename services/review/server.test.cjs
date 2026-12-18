@@ -434,3 +434,172 @@ test("administrator password change works and incorrect-current attempts are lim
     429
   );
 });
+
+test("office entry consumes a hashed ticket once, replaces the current session and grants 30 minutes", async (t) => {
+  const fs = require("node:fs"),
+    path = require("node:path"),
+    os = require("node:os"),
+    { createHash } = require("node:crypto");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-entry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const entryFile = path.join(dir, "entries.json");
+  const ticket = "a".repeat(64),
+    hash = createHash("sha256").update(ticket).digest("hex");
+  fs.writeFileSync(
+    entryFile,
+    JSON.stringify([{ hash, expires: Date.now() + 60000 }])
+  );
+  const { api, signup } = await fixture(t, { entryFile });
+  const old = await signup("client@example.com");
+  const result = await api("/office-entry", { ticket }, old.cookie);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { ok: true });
+  assert.match(result.headers.get("set-cookie"), /Max-Age=1800/);
+  assert.match(result.headers.get("set-cookie"), /HttpOnly.*Secure/);
+  const session = await api("/session", undefined, result.cookie);
+  assert.equal(session.data.user.role, "ADMIN");
+  assert.equal(session.data.user.email, "admin@example.com");
+  assert.equal((await api("/session", undefined, old.cookie)).data.user, null);
+  fs.unlinkSync(entryFile);
+  assert.equal((await api("/office-entry", { ticket })).status, 401);
+  assert.doesNotMatch(JSON.stringify(result.data), new RegExp(ticket));
+});
+test("office entry rejects missing configuration, invalid origin, malformed and unsynchronized tickets", async (t) => {
+  const fs = require("node:fs"),
+    path = require("node:path"),
+    os = require("node:os"),
+    { createHash } = require("node:crypto");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-entry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const entryFile = path.join(dir, "entries.json"),
+    ticket = "b".repeat(64),
+    hash = createHash("sha256").update(ticket).digest("hex");
+  const { api } = await fixture(t, { entryFile });
+  assert.equal((await api("/office-entry", { ticket })).status, 409);
+  assert.equal(
+    (
+      await api("/office-entry", { ticket }, "", {
+        origin: "https://evil.example",
+      })
+    ).status,
+    403
+  );
+  assert.equal(
+    (
+      await api("/office-entry", { ticket }, "", {
+        "content-type": "text/plain",
+      })
+    ).status,
+    415
+  );
+  assert.equal(
+    (await api("/office-entry", { ticket: ticket.toUpperCase() })).status,
+    400
+  );
+  for (const entries of [
+    [],
+    [{ hash, expires: Date.now() - 1 }],
+    [{ hash, expires: Date.now() + 120000 }],
+    Array(6).fill({ hash, expires: Date.now() + 60000 }),
+    {},
+  ]) {
+    fs.writeFileSync(entryFile, JSON.stringify(entries));
+    assert.equal((await api("/office-entry", { ticket })).status, 409);
+  }
+  fs.writeFileSync(
+    entryFile,
+    JSON.stringify([{ hash, expires: Date.now() + 60000 }])
+  );
+  assert.equal(
+    (await api("/office-entry", { ticket: "c".repeat(64) })).status,
+    409
+  );
+  const races = await Promise.all([
+    api("/office-entry", { ticket }),
+    api("/office-entry", { ticket }),
+  ]);
+  assert.deepEqual(races.map((r) => r.status).sort(), [200, 401]);
+  const disabled = await fixture(t, { entryFile: "" });
+  assert.equal((await disabled.api("/office-entry", { ticket })).status, 503);
+  const unconfigured = await fixture(t, {
+    entryFile,
+    adminEmail: "",
+    adminPassword: "",
+  });
+  assert.equal(
+    (await unconfigured.api("/office-entry", { ticket })).status,
+    503
+  );
+});
+test("entry page assets have explicit HTML and JavaScript MIME and remain behind publication gate", async (t) => {
+  const fs = require("node:fs"),
+    path = require("node:path"),
+    os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-entry-static-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(dir, "entry.html"),
+    "<!doctype html><title>Entry</title>"
+  );
+  fs.writeFileSync(path.join(dir, "entry.js"), '"use strict";');
+  const { base } = await fixture(t, { staticDir: dir });
+  assert.match(
+    (await fetch(base + "/review/entry.html")).headers.get("content-type"),
+    /^text\/html/
+  );
+  assert.match(
+    (await fetch(base + "/review/entry.js")).headers.get("content-type"),
+    /^text\/javascript/
+  );
+  const closed = await fixture(t, {
+    staticDir: dir,
+    gateFile: path.join(dir, "missing"),
+    commit: "test",
+  });
+  assert.equal((await fetch(closed.base + "/review/entry.html")).status, 503);
+  assert.equal(
+    (await closed.api("/office-entry", { ticket: "a".repeat(64) })).status,
+    503
+  );
+});
+
+test("office entry requires the configured administrator and consumption persists across server instances", async (t) => {
+  const fs = require("node:fs"),
+    path = require("node:path"),
+    os = require("node:os"),
+    { createHash } = require("node:crypto"),
+    { DatabaseSync } = require("node:sqlite");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-entry-db-")),
+    dbPath = path.join(dir, "test.sqlite"),
+    entryFile = path.join(dir, "entries.json");
+  const ticket = "d".repeat(64),
+    hash = createHash("sha256").update(ticket).digest("hex");
+  fs.writeFileSync(
+    entryFile,
+    JSON.stringify([{ hash, expires: Date.now() + 60000 }])
+  );
+  const first = await fixture(t, { dbPath, entryFile });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare("UPDATE users SET role='CLIENT' WHERE email=?").run(
+      "admin@example.com"
+    );
+    assert.equal((await first.api("/office-entry", { ticket })).status, 403);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) n FROM office_entries").get().n,
+      0
+    );
+    db.prepare("UPDATE users SET role='ADMIN' WHERE email=?").run(
+      "admin@example.com"
+    );
+    assert.equal((await first.api("/office-entry", { ticket })).status, 200);
+    const saved = db.prepare("SELECT hash FROM office_entries").get();
+    assert.equal(saved.hash, hash);
+    assert.notEqual(saved.hash, ticket);
+  } finally {
+    db.close();
+  }
+  const second = await fixture(t, { dbPath, entryFile });
+  assert.equal((await second.api("/office-entry", { ticket })).status, 401);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+});

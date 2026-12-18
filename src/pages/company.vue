@@ -22,6 +22,7 @@
         {{ loading ? "확인 중…" : "현황 새로고침" }}
       </button>
     </header>
+    <ReviewEntry v-if="loaded && !mobileDetail" />
     <div
       v-if="mobileDetail"
       class="detail-nav"
@@ -666,6 +667,7 @@ import CompanyRoutines from "@/components/company/CompanyRoutines.vue";
 import CompanyMaintenance from "@/components/company/CompanyMaintenance.vue";
 import CompanyDelivery from "@/components/company/CompanyDelivery.vue";
 import CompanyBuild from "@/components/company/CompanyBuild.vue";
+import ReviewEntry from "@/components/company/ReviewEntry.vue";
 import CodexBridge from "@/components/company/CodexBridge.vue";
 import PlanningReply from "@/components/company/PlanningReply.vue";
 import ReportInsights from "@/components/company/ReportInsights.vue";

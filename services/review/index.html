@@ -121,14 +121,24 @@
         <div class="section-heading">
           <div>
             <p class="eyebrow">YOUR WORKSPACE</p>
-            <h2>리뷰데스크 시작하기</h2>
+            <h2 id="auth-title">다시 만나 반갑습니다</h2>
           </div>
           <button class="quiet" id="close-auth" type="button">닫기</button>
         </div>
-        <p class="muted">이 서비스 전용 계정으로 로그인합니다.</p>
-        <div class="auth-grid">
+        <p id="auth-description" class="muted">
+          리뷰데스크 전용 계정으로 로그인하고 이어서 작업하세요.
+        </p>
+        <nav class="auth-switch" aria-label="로그인 및 회원가입">
+          <button id="show-login" type="button" aria-pressed="true">
+            로그인
+          </button>
+          <button id="show-register" type="button" aria-pressed="false">
+            회원가입
+          </button>
+        </nav>
+        <div class="auth-content">
           <form id="login-form">
-            <h3>로그인</h3>
+            <h3 class="visually-hidden">로그인 정보</h3>
             <label
               >이메일<input
                 name="email"
@@ -144,7 +154,7 @@
                 required /></label
             ><button>로그인</button>
           </form>
-          <form id="register-form">
+          <form id="register-form" hidden>
             <h3>새 계정 만들기</h3>
             <label
               >이름<input

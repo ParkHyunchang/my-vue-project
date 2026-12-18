@@ -570,3 +570,107 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+body:has(#auth:not([hidden])) .hero,
+body:has(#auth:not([hidden])) .requests {
+  display: none;
+}
+#auth {
+  max-width: 540px;
+  margin: 38px auto 54px;
+  padding: 34px;
+  box-shadow: 0 16px 52px #14283c08;
+  scroll-margin-top: 20px;
+}
+#auth .section-heading {
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+#auth h2 {
+  font-size: 25px;
+  line-height: 1.4;
+}
+#auth-description {
+  margin: 0 0 24px;
+  font-size: 13px;
+}
+.auth-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #eef2f7;
+  border-radius: 12px;
+  padding: 5px;
+  margin-bottom: 26px;
+}
+.auth-switch button {
+  background: transparent;
+  color: #657a90;
+  border: 0;
+}
+.auth-switch button[aria-pressed="true"] {
+  background: white;
+  color: #204dcc;
+  box-shadow: 0 2px 7px #14283c0b;
+}
+.auth-content form > button {
+  width: 100%;
+  margin-top: 6px;
+}
+.auth-content label,
+#password-form label {
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+.auth-content input,
+#password-form input {
+  min-height: 50px;
+}
+.form-error {
+  border: 1px solid #efc8c5;
+  border-left: 3px solid #bb4040;
+  background: #fff4f2;
+  color: #973737;
+  border-radius: 9px;
+  padding: 12px 14px;
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+input[aria-invalid="true"] {
+  border-color: #bb4040;
+  background: #fffafa;
+}
+#password-panel {
+  scroll-margin-top: 24px;
+}
+@media (max-width: 600px) {
+  #auth {
+    margin: 18px 0 32px;
+    padding: 24px 18px;
+    border-radius: 18px;
+  }
+  #auth h2 {
+    font-size: 22px;
+  }
+  #auth .section-heading {
+    gap: 10px;
+  }
+  #auth .section-heading button {
+    padding: 8px 12px;
+  }
+  .form-error {
+    font-size: 13px;
+  }
+}

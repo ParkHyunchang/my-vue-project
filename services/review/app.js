@@ -10,6 +10,7 @@ const state = {
   detailVersion: 0,
   activeId: null,
   busy: false,
+  adminDestination: location.hash === "#admin",
 };
 const labels = {
   OPEN: "리뷰어 모집",
@@ -66,14 +67,15 @@ async function api(path, body) {
     );
   return data;
 }
-async function action(button, work) {
+async function action(button, work, onError) {
   if (state.busy) return;
   state.busy = true;
   button.disabled = true;
   try {
     await work();
   } catch (error) {
-    announce(error.message || "요청 처리에 실패했습니다.", true);
+    if (onError) onError(error);
+    else announce(error.message || "요청 처리에 실패했습니다.", true);
   } finally {
     state.busy = false;
     if (button.isConnected) button.disabled = false;
@@ -85,10 +87,78 @@ function button(text, work, secondary = false) {
   node.addEventListener("click", () => action(node, work));
   return node;
 }
-function showAuth() {
+function clearFormError(form) {
+  const error = form.querySelector(".form-error");
+  if (error) {
+    error.hidden = true;
+    error.textContent = "";
+  }
+  form
+    .querySelectorAll("[aria-invalid]")
+    .forEach((input) => input.removeAttribute("aria-invalid"));
+}
+function formError(form, message, input) {
+  let error = form.querySelector(".form-error");
+  if (!error) {
+    error = el("p", "", "form-error");
+    error.id = form.id + "-error";
+    error.setAttribute("role", "alert");
+    error.tabIndex = -1;
+    form.prepend(error);
+  }
+  error.textContent = message;
+  error.hidden = false;
+  const field =
+    input ||
+    form.elements[
+      form.id === "login-form"
+        ? "password"
+        : form.id === "register-form"
+        ? "email"
+        : message.includes("일치")
+        ? "confirmPassword"
+        : "currentPassword"
+    ];
+  if (field) {
+    field.setAttribute("aria-invalid", "true");
+    const described = new Set(
+      (field.getAttribute("aria-describedby") || "").split(" ").filter(Boolean)
+    );
+    described.add(error.id);
+    field.setAttribute("aria-describedby", [...described].join(" "));
+  }
+  error.focus();
+}
+function showAuth(mode = "login") {
+  const register = mode === "register";
   $("#auth").hidden = false;
-  $("#auth").scrollIntoView({ behavior: "smooth", block: "start" });
-  $("#login-form input").focus({ preventScroll: true });
+  $("#login-form").hidden = register;
+  $("#register-form").hidden = !register;
+  $("#show-login").setAttribute("aria-pressed", String(!register));
+  $("#show-register").setAttribute("aria-pressed", String(register));
+  $("#auth-title").textContent = register
+    ? "함께 시작하는 더 나은 리뷰"
+    : "다시 만나 반갑습니다";
+  $("#auth-description").textContent = register
+    ? "무료 계정을 만들고 첫 리뷰를 의뢰하세요."
+    : "리뷰데스크 전용 계정으로 로그인하고 이어서 작업하세요.";
+  for (const selector of ["#login-form", "#register-form"]) {
+    clearFormError($(selector));
+    $(selector)
+      .querySelectorAll("input[type=password]")
+      .forEach((input) => {
+        input.value = "";
+      });
+  }
+  history.replaceState(
+    history.state,
+    "",
+    location.pathname + location.search + (register ? "#register" : "#login")
+  );
+  $("#auth").scrollIntoView({ block: "start" });
+  $(register ? "#register-form input" : "#login-form input").focus({
+    preventScroll: true,
+  });
 }
 function clearPrivateViews() {
   state.detailVersion++;
@@ -106,8 +176,10 @@ function clearPrivateViews() {
     "#login-form",
     "#register-form",
     "#password-form",
-  ])
+  ]) {
     $(selector).reset();
+    clearFormError($(selector));
+  }
   $("#new-request").hidden = true;
   $("#password-panel").hidden = true;
 }
@@ -129,12 +201,13 @@ function renderAccount() {
       ? "리뷰 의뢰 살펴보기 ↗"
       : "리뷰 의뢰하기 ↗";
   if (!state.user)
-    container.append(button("로그인 · 가입", async () => showAuth(), true));
+    container.append(button("로그인", async () => showAuth(), true));
   else {
     container.append(el("span", state.user.name + " 님"));
     const passwordButton = button(
       "비밀번호 변경",
       async () => {
+        clearFormError($("#password-form"));
         $("#password-panel").hidden = false;
         $("#password-panel").scrollIntoView({
           behavior: "smooth",
@@ -439,11 +512,35 @@ function renderDetail(request, applications) {
     );
 }
 function bindForm(selector, work) {
+  const localError = [
+    "#login-form",
+    "#register-form",
+    "#password-form",
+  ].includes(selector);
+  if (localError) {
+    $(selector).addEventListener("input", () => clearFormError($(selector)));
+    $(selector).addEventListener(
+      "invalid",
+      (event) =>
+        formError(
+          $(selector),
+          "필수 입력과 형식을 확인해 주세요. 새 비밀번호는 12자 이상이어야 합니다.",
+          event.target
+        ),
+      true
+    );
+  }
   $(selector).addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    action(form.querySelector("button"), async () =>
-      work(Object.fromEntries(new FormData(form)), form)
+    if (localError) clearFormError(form);
+    action(
+      form.querySelector("button"),
+      async () => work(Object.fromEntries(new FormData(form)), form),
+      localError
+        ? (error) =>
+            formError(form, error.message || "요청을 처리하지 못했습니다.")
+        : undefined
     );
   });
 }
@@ -452,8 +549,10 @@ bindForm("#login-form", async (input, form) => {
   await session();
   form.reset();
   $("#auth").hidden = true;
+  history.replaceState(history.state, "", location.pathname + location.search);
   await loadRequests();
   announce("로그인했습니다.");
+  if (state.adminDestination) await openAdminDestination();
 });
 bindForm("#password-form", async (input, form) => {
   if (!state.user) throw new Error("로그인한 뒤 비밀번호를 변경해 주세요.");
@@ -494,6 +593,13 @@ bindForm("#register-form", async (input, form) => {
   await session();
   form.reset();
   $("#auth").hidden = !!state.user;
+  if (state.user)
+    history.replaceState(
+      history.state,
+      "",
+      location.pathname + location.search
+    );
+  else showAuth();
   announce(
     state.user
       ? "가입을 완료했습니다."
@@ -554,6 +660,29 @@ async function loadAdmin() {
     container.append(row);
   }
 }
+async function openAdminDestination() {
+  state.adminDestination = true;
+  if (!state.user) {
+    showAuth();
+    return;
+  }
+  if (state.user.role !== "ADMIN") {
+    announce("관리자 계정으로 로그인해야 운영 현황을 볼 수 있습니다.", true);
+    return;
+  }
+  $("#auth").hidden = true;
+  history.replaceState(
+    history.state,
+    "",
+    location.pathname + location.search + "#admin"
+  );
+  $("#admin").scrollIntoView({ block: "start" });
+  try {
+    await loadAdmin();
+  } catch (error) {
+    announce(error.message || "운영 현황을 불러오지 못했습니다.", true);
+  }
+}
 $("#start-request").addEventListener("click", () => {
   if (!state.user) return showAuth();
   if (!state.configured) return announce("서비스 개설 준비 중입니다.", true);
@@ -577,6 +706,24 @@ $("#search").addEventListener("input", renderRequests);
 $("#scope").addEventListener("change", renderRequests);
 $("#close-auth").addEventListener("click", () => {
   $("#auth").hidden = true;
+  $("#login-form").reset();
+  $("#register-form").reset();
+  history.replaceState(history.state, "", location.pathname + location.search);
+  $("#account button")?.focus();
+});
+$("#show-login").addEventListener("click", () => {
+  if (!state.busy) showAuth("login");
+});
+$("#show-register").addEventListener("click", () => {
+  if (!state.busy) showAuth("register");
+});
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#admin") {
+    openAdminDestination();
+    return;
+  }
+  if (!state.user && ["#login", "#register"].includes(location.hash))
+    showAuth(location.hash.slice(1));
 });
 $("#close-password").addEventListener("click", () => {
   $("#password-form").reset();
@@ -621,6 +768,9 @@ async function start() {
     );
     renderAccount();
   }
+  if (!state.user && ["#login", "#register"].includes(location.hash))
+    showAuth(location.hash.slice(1));
+  if (location.hash === "#admin") await openAdminDestination();
   await loadRequests();
 }
 start();

@@ -31,6 +31,7 @@ function createReviewServer(options = {}) {
       options.feePercent ?? process.env.REVIEW_FEE_PERCENT ?? 0
     ),
     staticDir: options.staticDir || __dirname,
+    entryFile: options.entryFile ?? process.env.REVIEW_ENTRY_FILE ?? "",
     buildsDir:
       options.buildsDir || process.env.REVIEW_BUILDS_DIR || "/gate/builds",
     gateFile: options.gateFile ?? process.env.REVIEW_GATE_FILE ?? "",
@@ -48,6 +49,7 @@ function createReviewServer(options = {}) {
   const db = new DatabaseSync(config.dbPath);
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS office_entries(hash TEXT PRIMARY KEY,used_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,title TEXT NOT NULL,details TEXT NOT NULL,amount INTEGER NOT NULL,fee INTEGER NOT NULL,status TEXT NOT NULL,client_id INTEGER NOT NULL REFERENCES users(id),reviewer_id INTEGER REFERENCES users(id),review TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS applications(request_id INTEGER NOT NULL REFERENCES requests(id),reviewer_id INTEGER NOT NULL REFERENCES users(id),PRIMARY KEY(request_id,reviewer_id));
@@ -239,7 +241,13 @@ function createReviewServer(options = {}) {
       }
       if (
         req.method === "GET" &&
-        ["/review/", "/review/app.js", "/review/style.css"].includes(route)
+        [
+          "/review/",
+          "/review/app.js",
+          "/review/style.css",
+          "/review/entry.html",
+          "/review/entry.js",
+        ].includes(route)
       ) {
         const file =
           route === "/review/" ? "index.html" : route.split("/").pop();
@@ -304,6 +312,78 @@ function createReviewServer(options = {}) {
             config.secureCookies ? "; Secure" : ""
           }`
         );
+      if (api === "/office-entry" && req.method === "POST") {
+        if (!config.entryFile || !configured)
+          fail(503, "관리자 연결이 설정되지 않았습니다.");
+        if (
+          typeof body.ticket !== "string" ||
+          !/^[a-f0-9]{64}$/.test(body.ticket)
+        )
+          fail(400, "인증 요청을 확인하세요.");
+        const ticketHash = hash(body.ticket),
+          now = Date.now();
+        if (
+          db
+            .prepare("SELECT hash FROM office_entries WHERE hash=?")
+            .get(ticketHash)
+        )
+          fail(401, "이미 사용한 인증 요청입니다.");
+        let entries;
+        try {
+          if (fs.statSync(config.entryFile).size > 4096) throw Error();
+          entries = JSON.parse(fs.readFileSync(config.entryFile, "utf8"));
+          if (!Array.isArray(entries) || entries.length > 5) throw Error();
+        } catch {
+          fail(409, "실행기 동기화를 기다린 뒤 다시 시도하세요.");
+        }
+        const valid = entries.filter(
+          (item) =>
+            item &&
+            /^[a-f0-9]{64}$/.test(item.hash) &&
+            Number.isSafeInteger(item.expires) &&
+            item.expires > now &&
+            item.expires <= now + 90000
+        );
+        if (!valid.length)
+          fail(409, "실행기 동기화를 기다린 뒤 다시 시도하세요.");
+        if (
+          !valid.some((item) =>
+            timingSafeEqual(Buffer.from(item.hash), Buffer.from(ticketHash))
+          )
+        )
+          fail(409, "실행기 동기화를 기다린 뒤 다시 시도하세요.");
+        const account = db
+          .prepare("SELECT * FROM users WHERE email=? AND role='ADMIN'")
+          .get(config.adminEmail.toLowerCase());
+        if (!account) fail(403, "관리자 연결을 확인하세요.");
+        const next = randomBytes(32).toString("hex");
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          if (
+            db
+              .prepare("SELECT hash FROM office_entries WHERE hash=?")
+              .get(ticketHash)
+          )
+            fail(401, "이미 사용한 인증 요청입니다.");
+          db.prepare(
+            "INSERT INTO office_entries(hash,used_at) VALUES(?,?)"
+          ).run(ticketHash, now);
+          if (token)
+            db.prepare("DELETE FROM sessions WHERE token=?").run(hash(token));
+          db.prepare("DELETE FROM sessions WHERE expires<=?").run(now);
+          db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(
+            hash(next),
+            account.id,
+            now + 1800000
+          );
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        cookie(next, 1800);
+        return send(200, { ok: true });
+      }
       if (api === "/session" && req.method === "GET")
         return send(200, {
           user: user ? userDto(user) : null,

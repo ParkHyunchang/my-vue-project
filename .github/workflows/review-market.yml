@@ -33,6 +33,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.56.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" node browser.cjs
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node entry-browser.cjs
   stage:
     if: github.ref == 'refs/heads/main'
     needs: verify
@@ -77,10 +78,10 @@ jobs:
             cd /volume1/docker/review-market
             echo "$GHCR_PAT" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
             docker pull "$REVIEW_IMAGE"
-            # Single reviewed upgrade from the first public pilot. Fail closed on drift.
+            # Upgrade only the verified tools release. Fail closed on drift.
             worker=$(docker ps -q --filter label=com.docker.compose.project=review-market --filter label=com.docker.compose.service=worker)
             if [ -n "$worker" ]; then
-              old=17449b60c7d2f469f00c7534b77c2130a0596596
+              old=3c343d632b0be4812704c3994e57e6dcf09ac339
               grep -Eq "^REVIEW_IMAGE=.+:$old$" .env
               compose() { docker-compose -p review-market -f compose.yaml --profile release "$@"; }
               check() {
@@ -90,6 +91,8 @@ jobs:
               check "$old"
               auth='fetch(process.env.COMPANY_ORIGIN+"/api/company-worker/builds",{redirect:"error",signal:AbortSignal.timeout(12000),headers:{Authorization:"Bearer "+process.env.COMPANY_WORKER_TOKEN}}).then(async r=>{if(!r.ok||!Array.isArray(await r.json()))process.exit(1)})'
               docker exec "$worker" node -e "$auth"
+              entry_auth=$(printf '%s' "$auth" | sed 's|company-worker/builds|company-worker/review-entries|')
+              docker exec "$worker" node -e "$entry_auth"
               cp .env previous.env
               cp compose.yaml previous.yaml
               gate() {
@@ -122,12 +125,14 @@ jobs:
               compose up -d --no-deps worker
               sleep 5
               compose exec -T worker node -e "$auth"
+              compose exec -T worker node -e "$entry_auth"
+              compose exec -T worker node -e 'if(!Array.isArray(JSON.parse(require("node:fs").readFileSync("/gate/entries.json"))))process.exit(1)'
               compose exec -T worker node -e '
                 const base=process.env.REVIEW_ORIGIN+"/review/";
                 (async()=>{
                   const get=async path=>{const r=await fetch(base+path,{redirect:"error",signal:AbortSignal.timeout(12000)});if(!r.ok)throw Error("probe");return r};
                   if((await (await get("health")).json()).commitSha!==process.env.REVIEW_COMMIT) throw Error("version");
-                  await get("");await get("tools/");await get("api/session")
+                  await get("");await get("tools/");await get("tools/3/");await get("api/session");await get("entry.html");await get("entry.js")
                 })()'
               trap - EXIT
               echo "Verified public upgrade and authenticated tool runner"

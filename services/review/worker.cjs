@@ -24,7 +24,7 @@ function settings(env) {
     siteUrl: origin + "/review/",
     api: office + "/api/company-worker",
     commitSha: env.REVIEW_COMMIT,
-    upgradeFrom: "17449b60c7d2f469f00c7534b77c2130a0596596",
+    upgradeFrom: "3c343d632b0be4812704c3994e57e6dcf09ac339",
     token: env.COMPANY_WORKER_TOKEN,
     stats: env.REVIEW_STATS_TOKEN,
     localStats: env.REVIEW_LOCAL_STATS === "true",
@@ -152,7 +152,10 @@ function runner(
     }
   }
   async function monitor(job) {
-    const upgraded = config.upgradeFrom && job.commitSha === config.upgradeFrom && job.commitSha !== commitSha;
+    const upgraded =
+      config.upgradeFrom &&
+      job.commitSha === config.upgradeFrom &&
+      job.commitSha !== commitSha;
     if (job.siteUrl !== siteUrl || (!upgraded && job.commitSha !== commitSha))
       return progress(job, "LIVE", "실행 버전 또는 접속 주소가 다릅니다.", {
         health: "ERROR",
@@ -183,7 +186,10 @@ function runner(
       message += " · 수수료 최신 집계 실패";
     }
     if (upgraded) {
-      Object.assign(evidence, {commitSha, testSummary: "서버·도구 검증 및 모바일·PC 화면 테스트 통과"});
+      Object.assign(evidence, {
+        commitSha,
+        testSummary: "서버·도구 검증 및 모바일·PC 화면 테스트 통과",
+      });
     }
     return progress(job, "LIVE", message, evidence);
   }
@@ -198,10 +204,47 @@ function runner(
     return 300000;
   };
 }
-module.exports = { runner, settings };
+async function syncEntries(
+  config,
+  call = request,
+  file = "/gate/entries.json"
+) {
+  const rows = await call(config.api + "/review-entries", config.token);
+  const now = Date.now();
+  if (
+    !Array.isArray(rows) ||
+    rows.length > 5 ||
+    rows.some(
+      (row) =>
+        !/^[0-9a-f]{64}$/.test(row?.hash) ||
+        !Number.isSafeInteger(row.expires) ||
+        row.expires > now + 90000
+    )
+  )
+    throw Error("Invalid entry list");
+  const body = JSON.stringify(
+    rows
+      .filter((r) => r.expires > now)
+      .map(({ hash, expires }) => ({ hash, expires }))
+  );
+  if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === body) return;
+  fs.writeFileSync(file + ".next", body, { mode: 0o600 });
+  fs.renameSync(file + ".next", file);
+}
+module.exports = { runner, settings, syncEntries };
 if (require.main === module) {
   const config = settings(process.env);
   const tick = runner(config);
+  (async () => {
+    for (;;) {
+      try {
+        await syncEntries(config);
+      } catch {
+        console.error("Administrator entry synchronization unavailable.");
+      }
+      await sleep(10000);
+    }
+  })();
   const buildTick = buildRunner(config, { call: request });
   (async () => {
     for (;;) {

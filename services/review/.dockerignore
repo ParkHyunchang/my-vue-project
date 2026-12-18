@@ -3,6 +3,8 @@
 !server.test.cjs
 !app.js
 !index.html
+!entry.html
+!entry.js
 !style.css
 !worker.cjs
 !worker.test.cjs

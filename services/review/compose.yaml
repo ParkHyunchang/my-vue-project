@@ -18,6 +18,7 @@ services:
     environment:
       REVIEW_ORIGIN: ${REVIEW_ORIGIN:-https://hyunchang.synology.me:3311}
       REVIEW_ADMIN_EMAIL: ${REVIEW_ADMIN_EMAIL:-}
+      REVIEW_ENTRY_FILE: /gate/entries.json
       REVIEW_ADMIN_HASH: ${REVIEW_ADMIN_HASH:-}
       REVIEW_STATS_TOKEN: ${REVIEW_STATS_TOKEN:-}
       REVIEW_FEE_PERCENT: "0"
