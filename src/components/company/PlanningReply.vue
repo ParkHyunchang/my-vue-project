@@ -49,8 +49,7 @@
     <fieldset :disabled="disabled">
       <legend>진행할 방향</legend>
       <p class="hint">
-        아래 항목은 원문의 선택안·번호 목록·제목·표에서 추출한 후보입니다. 최종
-        선택지는 원문과 대조해 주세요.
+        보고서에서 가져온 후보입니다. 카드 하나를 누르거나 직접 입력하세요.
       </p>
       <label
         v-for="(option, index) in options"
@@ -61,13 +60,16 @@
         type="radio"
         :name="radioName"
         :value="String(index)"
-      ><span>{{ option }}</span></label>
+      ><span class="card-body">
+        <strong v-if="optionTitle(option)">{{ optionTitle(option) }}</strong>
+        <span>{{ option.replace(optionPrefix, "") }}</span>
+      </span></label>
       <label class="choice"><input
         v-model="selected"
         type="radio"
         :name="radioName"
         value="manual"
-      ><span>직접 방향 입력</span></label>
+      ><span class="card-body">직접 방향 입력</span></label>
       <label
         v-if="selected === 'manual'"
         class="field"
@@ -200,6 +202,8 @@ const plain = (text) =>
     .replace(/\*\*|__/g, "")
     .replace(/`/g, "")
     .trim();
+const optionPrefix = /^(선택안\s*\d+)\s*\|\s*(?=\S)/;
+const optionTitle = (option) => option.match(optionPrefix)?.[1];
 const options = computed(() => {
   const lines = report.value.split(/\r?\n/);
   const explicit = lines
@@ -344,6 +348,7 @@ summary {
 fieldset {
   border: 0;
   padding: 0;
+  margin: 0;
   min-width: 0;
 }
 legend {
@@ -352,25 +357,60 @@ legend {
   margin: 14px 0 8px;
 }
 .choice {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-  padding: 12px;
-  margin: 8px 0;
-  min-height: 44px;
+  position: relative;
+  display: block;
+  margin: 10px 0;
+  cursor: pointer;
+}
+.card-body {
+  display: grid;
+  gap: 5px;
+  box-sizing: border-box;
+  padding: 14px;
+  min-height: 52px;
   border: 1px solid var(--card-border);
   border-radius: var(--radius-control);
   background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.card-body strong {
   font-size: 13px;
-  line-height: 1.7;
-  cursor: pointer;
+  color: var(--text-secondary);
 }
 .choice input {
-  margin-top: 5px;
-  flex-shrink: 0;
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: inherit;
 }
-.choice span {
-  overflow-wrap: anywhere;
+.choice input:focus-visible + .card-body {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.choice input:checked + .card-body {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.choice input:checked + .card-body::after {
+  content: "✓ 선택됨";
+  justify-self: start;
+  border-radius: 6px;
+  padding: 2px 8px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.choice input:disabled {
+  cursor: not-allowed;
 }
 .field {
   display: grid;

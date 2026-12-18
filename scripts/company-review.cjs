@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { fixture } = require('./menus-review.cjs');
 const origin='http://127.0.0.1:13100';
 async function review(browser,width,role) {
-  const page=await browser.newPage({ viewport:{width,height:860}, serviceWorkers:'block' });
+  const page=await browser.newPage({ viewport:{width,height:860}, hasTouch:width<600, serviceWorkers:'block' });
   page.setDefaultTimeout(12000);
   const errors=[], actions=[], data={tasks:[],used:0,limit:20};
   page.on('pageerror',e=>errors.push(e.message));
@@ -42,7 +42,7 @@ async function review(browser,width,role) {
           assert.ok(['RUN','CODEX_RESULT'].includes(body.action));
           const step=t.steps.find(s=>!s.report);
           assert.ok(step);
-          step.report=body.text||(step.role==='PLANNING'?'선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 기능 확장 후 검증':'합성 검토 결과입니다.');
+          step.report=body.text||(step.role==='PLANNING'?'선택안 1 | 작은 범위로 먼저 검증\n선택안 2 | 매달 운영 비용을 먼저 계산하고 실제로 서비스를 이용할 고객을 모집한 다음 기능을 확장하는 방향으로 검증':'합성 검토 결과입니다.');
           step.provider=body.text?'CODEX_USER_SUBMITTED':'SYNTHETIC';
           if(!body.text)data.used++;
           if(t.steps.every(s=>s.report))t.status='REVIEW';
@@ -93,7 +93,16 @@ async function review(browser,width,role) {
     await page.locator('.check input').first().check();
     await click('기획부 AI 실행');
     await planning.waitFor();
-    await planning.getByRole('radio',{name:/선택안 1/}).check();
+    const choices=planning.locator('.choice');
+    assert.ok(await choices.evaluateAll(nodes=>nodes.length===3 && nodes.every(n=>
+      n.offsetHeight>=48 && n.scrollWidth<=n.clientWidth+1 && n.getBoundingClientRect().right<=innerWidth)));
+    const pick=async index=>width<600 ? choices.nth(index).tap() : choices.nth(index).click();
+    await pick(1);
+    assert.ok(await planning.getByRole('radio',{name:/선택안 2/}).isChecked());
+    await pick(0);
+    assert.ok(await planning.getByRole('radio',{name:/선택안 1/}).isChecked());
+    assert.equal(await planning.locator('input[type=radio]:checked').count(),1);
+    if(process.env.CHOICE_CAPTURE) await planning.locator('fieldset').screenshot({path:'.team50-'+width+'.png'});
     await planning.getByRole('button',{name:'선택한 방향으로 진행',exact:true}).click();
     await page.getByRole('button',{name:'디자인부 AI 실행',exact:true}).waitFor();
     assert.deepEqual(actions,['RUN','REWORK','RUN','DECIDE']);
